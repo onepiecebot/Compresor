@@ -86,6 +86,8 @@ try{
   M=await import("https://cdn.jsdelivr.net/npm/mediabunny@1.25.0/+esm");
   $("msg").textContent=("VideoEncoder" in window)?"Elige uno o varios videos.":"Este navegador no puede comprimir video. Prueba con Chrome actualizado.";
 }catch{$("msg").textContent="No se pudo cargar el motor de video. Conéctate a internet y recarga."}
+const job=localStorage.getItem("job");
+if(job){$("msg").textContent="La última compresión se interrumpió: "+job+".";localStorage.removeItem("job")}
 
 const drop=v=>{if(v.tmp){tmp.removeEntry(v.tmp).catch(()=>{});v.tmp=null}};
 const refresh=()=>{$("go").disabled=busy||!M||!queue.some(v=>!v.done);$("stop").hidden=!busy;$("all").hidden=busy||queue.filter(v=>v.blob).length<2};
@@ -109,14 +111,14 @@ function add(file){
   q("strong").textContent=file.name;
   q(".st").textContent="Original: "+mb(file.size);
   const vid=q("video"), url=URL.createObjectURL(file);
-  vid.src=url;
+  v.url=url;if(!busy) vid.src=url;
   (async()=>{try{
     const t=await new M.Input({source:new M.BlobSource(file),formats:M.ALL_FORMATS}).getPrimaryVideoTrack();
     v.fps=(await t.computePacketStats(120)).averagePacketRate||30;
   }catch{}})();
   const frame=()=>Math.floor(vid.currentTime*v.fps+0.01);
   const seek=t=>{vid.pause();vid.currentTime=Math.min(Math.max(t,0),vid.duration||0)};
-  vid.onloadedmetadata=()=>{if(isFinite(vid.duration)) q(".b").value=vid.duration.toFixed(3)};
+  vid.onloadedmetadata=()=>{if(isFinite(vid.duration)&&!q(".b").value) q(".b").value=vid.duration.toFixed(3)};
   vid.addEventListener("timeupdate",()=>q(".t").textContent="Posición: "+vid.currentTime.toFixed(3)+" s");
   el.querySelectorAll("[data-f]").forEach(b=>b.onclick=()=>seek((frame()+Number(b.dataset.f)+0.5)/v.fps));
   el.querySelectorAll("[data-s]").forEach(b=>b.onclick=()=>seek(vid.currentTime+Number(b.dataset.s)));
@@ -164,6 +166,8 @@ async function compress(v,height,preset){
     if(fit<100000) throw Error("ese límite es muy pequeño para esta duración");
     rate=Math.min(rate,fit);
   }
+  v.info=track.displayWidth+"×"+track.displayHeight+", "+track.codec+", "+mb(v.file.size)+", "+Math.round(dur)+" s";v.pct=0;
+  localStorage.setItem("job",v.file.name+", "+v.info+", al 0 %");
   const clean=$("clean").checked;
   v.stem=clean?"video":v.file.name.replace(/\.[^.]+$/,"");
   const w=track.displayWidth, h=track.displayHeight;
@@ -178,7 +182,7 @@ async function compress(v,height,preset){
     }else target=new M.BufferTarget();
     const output=new M.Output({format:new M.Mp4OutputFormat(handle?{fastStart:false}:{}),target});
     const c=await M.Conversion.init({input,output,video,audio:{bitrate:sound},trim:{start,end},...(clean&&{tags:{}})});
-    if(!c.isValid||c.discardedTracks.some(d=>d.track.type==="video")) throw Error("este navegador no puede convertir ese formato");
+    if(!c.isValid||c.discardedTracks.some(d=>d.track.type==="video")) throw Error("este navegador no puede convertir ese formato ("+c.discardedTracks.map(d=>d.reason).join()+")");
     c.onProgress=p=>progress(v,p);
     current=c;
     if(stopped) throw Error("cancelado");
@@ -202,13 +206,13 @@ const clock=s=>new Date(Date.now()+s*1000).toLocaleTimeString([],{hour:"2-digit"
 function progress(v,p){
   const now=Date.now(), secs=(now-t0)/1000, i=batch.indexOf(v);
   if(now-shown<500&&p<1) return;
-  shown=now;v.q("progress").value=p;
+  shown=now;v.q("progress").value=p;v.pct=Math.round(p*100);localStorage.setItem("job",v.file.name+", "+v.info+", al "+v.pct+" %");
   let one="Comprimiendo "+Math.round(p*100)+" %. ", all="Video "+(i+1)+" de "+batch.length+". ";
-  if(p>0.03&&secs>3){
+  if(p>0.01&&secs>5){
     const left=secs*(1-p)/p;
-    const after=batch.slice(i+1).filter(x=>queue.includes(x)).reduce((t,x)=>t+len(x),0);
+    const after=batch.slice(i+1).filter(x=>queue.includes(x)).reduce((t,x)=>t+x.len,0);
     one+="Termina cerca de las "+clock(left)+".";
-    all+="Toda la cola termina cerca de las "+clock(left+after*secs/(p*len(v)))+".";
+    all+="Toda la cola termina cerca de las "+clock(left+after*secs/(p*v.len))+".";
   }else one+="Calculando la hora de fin…";
   v.q(".st").textContent=one;
   $("msg").textContent=all;
@@ -221,7 +225,7 @@ const rest=()=>{clearTimeout(idle);if(busy) idle=setTimeout(dim,30000,true)};
 $("dim").onclick=()=>{dim(false);rest()};
 $("go").onclick=async()=>{
   if(folder&&await folder.requestPermission({mode:"readwrite"}).catch(()=>"")!=="granted"){folder=null;label()}
-  busy=true;stopped=false;refresh();awake();rest();$("dimp").textContent="Comprimiendo…";batch=queue.filter(v=>!v.done);
+  busy=true;stopped=false;refresh();awake();rest();$("dimp").textContent="Comprimiendo…";batch=queue.filter(v=>!v.done);batch.forEach(v=>v.len=len(v));queue.forEach(v=>{const x=v.q("video");x.pause();x.removeAttribute("src");x.load()});
   const [h,b]=$("q").value.split(",").map(Number);
   for(const v of [...queue]){
     if(stopped) break;
@@ -235,18 +239,19 @@ $("go").onclick=async()=>{
       if(r.mute) note+=". Aviso: no se pudo convertir el audio";
       if(r.heavy) note+=". No se redujo: conviene quedarte con el original";
       else if(folder){
-        try{note+=". Guardado como "+await keep(v);drop(v);v.blob=null}
+        try{v.q(".st").textContent="Guardando en la carpeta…";note+=". Guardado como "+await keep(v);drop(v);v.blob=null}
         catch{note+=". No se pudo guardar en la carpeta: toca «Guardar video»"}
       }
       v.q(".st").textContent=note;
       v.q(".save").hidden=!v.blob;
     }catch(e){
       drop(v);v.blob=null;
-      v.q(".st").textContent=stopped?"Cancelado.":e.name==="QuotaExceededError"?"No hay espacio libre suficiente.":"No se pudo comprimir: "+e.message;
+      const why=/reclaim/i.test(e.message)?"El celular detuvo el compresor por inactividad o segundo plano.":e.name==="QuotaExceededError"?"Falta espacio libre.":"No se pudo comprimir.";
+      v.q(".st").textContent=stopped?"Cancelado.":why+" Detalle: "+e.name+": "+e.message+". Al "+(v.pct||0)+" %. Video: "+(v.info||mb(v.file.size));
     }
-    v.q("progress").hidden=true;v.q(".del").disabled=false;
+    localStorage.removeItem("job");v.q("progress").hidden=true;v.q(".del").disabled=false;
   }
-  busy=false;current=null;refresh();clearTimeout(idle);$("dimp").textContent=$("msg").textContent=stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
+  busy=false;current=null;refresh();queue.forEach(v=>v.q("video").src=v.url);clearTimeout(idle);$("dimp").textContent=$("msg").textContent=stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
 };
 $("stop").onclick=()=>{stopped=true;current?.cancel()};
 $("all").onclick=()=>queue.filter(v=>v.blob).forEach(save);
