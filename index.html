@@ -4,12 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#2747d9">
+<meta name="theme-color" content="#000000">
 <link rel="apple-touch-icon" href="icon-192.png">
 <title>Recorta y comprime</title>
 <style>
-:root{--bg:#eef1f6;--card:#fff;--ink:#182033;--mute:#586179;--line:#c9d0dd;--ac:#2747d9;--on:#fff;color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:#121726;--card:#1c2338;--ink:#e8ecf6;--mute:#a4adc4;--line:#36405c;--ac:#8fa4ff;--on:#10152a}}
+:root{--bg:#000;--card:#0d0d0d;--ink:#f3ecd9;--mute:#a79e86;--line:#5a4a1c;--ac:#d4af37;--on:#000;color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
 main{max-width:640px;margin:auto;padding:20px 16px}
@@ -30,6 +29,9 @@ strong,p{overflow-wrap:anywhere}
 #dim{position:fixed;inset:0;z-index:9;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center}
 #dim p{color:#555;white-space:pre-line;text-align:center;padding:0 16px}
 #dim[hidden]{display:none}
+h1,strong,summary{color:var(--ac)}
+summary{cursor:pointer;margin-top:8px;padding:8px 12px;border:1px solid var(--ac);border-radius:8px;font-weight:600}
+input[type=checkbox]{accent-color:var(--ac)}
 </style>
 </head>
 <body>
@@ -100,11 +102,13 @@ function reset(v){
 function add(file){
   const el=document.createElement("article");
   el.innerHTML=`<strong></strong><video controls playsinline preload="auto"></video>
+  <details><summary>✂ Recortar</summary>
   <div class="row"><button data-s="-1">−1 s</button><button data-f="-1">◀ Cuadro</button><button data-f="1">Cuadro ▶</button><button data-s="1">+1 s</button></div>
   <p class="t">Posición: 0.000 s</p>
   <div class="row"><button class="sa">Marcar inicio aquí</button><label>Inicio (s) <input type="number" class="a" min="0" step="any" value="0"></label></div>
   <div class="row"><button class="sb">Marcar fin aquí</button><label>Fin (s) <input type="number" class="b" min="0" step="any"></label></div>
-  <div class="row"><button class="pv">Ver recorte</button><button class="del">Quitar</button></div>
+  <div class="row"><button class="pv">Ver recorte</button></div></details>
+  <div class="row"><button class="del">Quitar</button></div>
   <progress max="1" value="0" hidden></progress><p class="st"></p>
   <button class="save main" hidden>Guardar video</button>`;
   const q=s=>el.querySelector(s), v={file,el,q,fps:30};
@@ -151,55 +155,68 @@ async function keep(v){
   return name;
 }
 
+// Bitrate constante: evita que Android suba el peso por su cuenta
+let cbr=true, outFps=30;
+if(window.VideoEncoder){
+  const configure=VideoEncoder.prototype.configure;
+  VideoEncoder.prototype.configure=function(c){return configure.call(this,{...c,framerate:outFps,...(cbr&&{bitrateMode:"constant"})})};
+}
 async function compress(v,height,preset){
+  cbr=true;
   const input=new M.Input({source:new M.BlobSource(v.file),formats:M.ALL_FORMATS});
   const track=await input.getPrimaryVideoTrack();
   if(!track) throw Error("no se encontró video en el archivo");
   const dur=await input.computeDuration();
-  const start=+v.q(".a").value||0, end=Math.min(+v.q(".b").value||dur,dur);
-  if(end<=start) throw Error("el fin debe ser posterior al inicio");
-  const source=v.file.size*8/dur, sound=source<800000?96000:128000, expected=v.file.size*(end-start)/dur;
-  let rate=Math.min(preset,Math.max(Math.round((source-sound)*0.65),100000));
-  const max=+$("max").value;
-  if(max>0){
-    const fit=Math.floor(max*1048576*8*0.92/(end-start))-sound;
-    if(fit<100000) throw Error("ese límite es muy pequeño para esta duración");
-    rate=Math.min(rate,fit);
-  }
-  v.info=track.displayWidth+"×"+track.displayHeight+", "+track.codec+", "+mb(v.file.size)+", "+Math.round(dur)+" s";v.pct=0;
-  localStorage.setItem("job",v.file.name+", "+v.info+", al 0 %");
-  const clean=$("clean").checked;
+  const start=+v.q(".a").value||0, end=Math.min(+v.q(".b").value||dur,dur), secs=end-start;
+  if(secs<=0) throw Error("el fin debe ser posterior al inicio");
+  const fps=(await track.computePacketStats(120)).averagePacketRate||30;
+  outFps=Math.min(Math.round(fps),30);
+  const source=v.file.size*8/dur, sound=source<800000?96000:128000, max=+$("max").value;
+  const limit=Math.min(source*0.85,max>0?max*1048576*8*0.95/secs:Infinity);
+  const rate=Math.max(Math.min(preset,limit*0.75-sound),100000);
+  const clean=$("clean").checked, w=track.displayWidth, h=track.displayHeight;
   v.stem=clean?"video":v.file.name.replace(/\.[^.]+$/,"");
-  const w=track.displayWidth, h=track.displayHeight;
-  for(let attempt=0;;attempt++){
-    const video={bitrate:rate,codec:"avc",forceTranscode:true};
-    if(Math.min(w,h)>height) video[w>h?"height":"width"]=height;
-    let handle, target;
-    if(tmp){
-      v.tmp=Date.now()+".mp4";
-      handle=await tmp.getFileHandle(v.tmp,{create:true});
-      target=new M.StreamTarget(await handle.createWritable(),{chunked:true});
-    }else target=new M.BufferTarget();
+  v.info=w+"×"+h+", "+track.codec+", "+Math.round(fps)+" fps, "+mb(v.file.size)+", "+Math.round(dur)+" s";
+  v.pct=0;v.est="";
+  localStorage.setItem("job",v.file.name+", "+v.info+", al 0 %");
+
+  async function convert(trim,size,bitrate,full){
+    const video={bitrate:Math.round(bitrate),codec:"avc",forceTranscode:true,...(fps>31&&{frameRate:30})};
+    if(Math.min(w,h)>size) video[w>h?"height":"width"]=size;
+    let handle;
+    if(full&&tmp){v.tmp=Date.now()+".mp4";handle=await tmp.getFileHandle(v.tmp,{create:true})}
+    const target=handle?new M.StreamTarget(await handle.createWritable(),{chunked:true}):new M.BufferTarget();
     const output=new M.Output({format:new M.Mp4OutputFormat(handle?{fastStart:false}:{}),target});
-    const c=await M.Conversion.init({input,output,video,audio:{bitrate:sound},trim:{start,end},...(clean&&{tags:{}})});
+    const c=await M.Conversion.init({input,output,video,audio:{bitrate:sound},trim,...(clean&&{tags:{}})});
     if(!c.isValid||c.discardedTracks.some(d=>d.track.type==="video")) throw Error("este navegador no puede convertir ese formato ("+c.discardedTracks.map(d=>d.reason).join()+")");
-    c.onProgress=p=>progress(v,p);
     current=c;
     if(stopped) throw Error("cancelado");
-    t0=Date.now();shown=0;
+    if(full){c.onProgress=p=>progress(v,p);t0=Date.now();shown=0}
     await c.execute();
     if(stopped) throw Error("cancelado");
-    v.blob=handle?await handle.getFile():new Blob([target.buffer],{type:"video/mp4"});
-    const heavy=v.blob.size>=expected;
-    if(heavy&&!attempt){
-      drop(v);v.blob=null;rate=Math.round(rate*0.5);
-      v.q(".st").textContent="Salió pesado. Reintento con más compresión…";
-      continue;
-    }
-    return {heavy,mute:c.discardedTracks.some(d=>d.track.type==="audio")};
+    return {blob:handle?await handle.getFile():new Blob([target.buffer],{type:"video/mp4"}),mute:c.discardedTracks.some(d=>d.track.type==="audio")};
   }
-}
 
+  // Prueba de unos segundos para elegir ajustes que de verdad reduzcan
+  const test=Math.min(6,secs), from=start+(secs-test)/2;
+  const tries=[[height,1],[height,0.5],[480,0.6],[360,0.6]].filter(([x],i)=>i<2||x<height);
+  let pick, out;
+  for(let i=0;i<tries.length&&!pick;i++){
+    const [size,f]=tries[i];
+    v.q(".st").textContent="Prueba rápida en "+size+"p, unos segundos…";
+    try{out=await convert({start:from,end:from+test},size,rate*f,false)}
+    catch(e){if(!cbr||stopped) throw e;cbr=false;i--;continue}
+    if(out.blob.size*8/test<limit) pick=[size,rate*f];
+  }
+  if(!pick) throw Error("la prueba muestra que este celular no logra reducirlo lo suficiente");
+  if(secs>test){
+    v.est="Peso estimado: "+mb(out.blob.size*secs/test)+" en "+pick[0]+"p. ";
+    v.q(".st").textContent="Comprimiendo. "+v.est;
+    out=await convert({start,end},pick[0],pick[1],true);
+  }
+  v.blob=out.blob;
+  return {heavy:v.blob.size>=v.file.size*secs/dur,mute:out.mute};
+}
 let t0=0, shown=0, batch=[];
 const len=v=>{const d=v.q("video").duration||0;return Math.max(Math.min(+v.q(".b").value||d,d)-(+v.q(".a").value||0),0.1)};
 const clock=s=>new Date(Date.now()+s*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
@@ -207,7 +224,7 @@ function progress(v,p){
   const now=Date.now(), secs=(now-t0)/1000, i=batch.indexOf(v);
   if(now-shown<500&&p<1) return;
   shown=now;v.q("progress").value=p;v.pct=Math.round(p*100);localStorage.setItem("job",v.file.name+", "+v.info+", al "+v.pct+" %");
-  let one="Comprimiendo "+Math.round(p*100)+" %. ", all="Video "+(i+1)+" de "+batch.length+". ";
+  let one="Comprimiendo "+Math.round(p*100)+" %. "+v.est, all="Video "+(i+1)+" de "+batch.length+". ";
   if(p>0.01&&secs>5){
     const left=secs*(1-p)/p;
     const after=batch.slice(i+1).filter(x=>queue.includes(x)).reduce((t,x)=>t+x.len,0);
@@ -219,7 +236,7 @@ function progress(v,p){
   $("dimp").textContent=one+"\n"+all;
 }
 let idle;
-const dim=on=>{$("dim").hidden=!on;document.querySelector('meta[name="theme-color"]').content=on?"#000000":"#2747d9"};
+const dim=on=>{$("dim").hidden=!on;document.querySelector('meta[name="theme-color"]').content=on?"#000000":"#000000"};
 const rest=()=>{clearTimeout(idle);if(busy) idle=setTimeout(dim,30000,true)};
 ["pointerdown","keydown","scroll"].forEach(n=>addEventListener(n,rest,{passive:true}));
 $("dim").onclick=()=>{dim(false);rest()};
