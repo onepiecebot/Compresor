@@ -4,75 +4,93 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Recorta y comprime</title>
+<meta name="claude:search" content="Compresor y recortador de video en el navegador. Se eligen uno o varios videos, se recorta cada uno con una barra de dos manijas, se elige un tamaño que no supera al original y se guarda en MP4.">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#6235d9">
 <link rel="icon" href="icon-192.png">
 <style>
-:root{--bg:#f3f4f6;--card:#fff;--soft:#eceef2;--ink:#17191f;--mute:#5d6370;--line:#dde0e6;--ac:#6235d9;--on:#fff;--bad:#b3261e;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);color-scheme:light}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#131419;--card:#1d1f27;--soft:#282b35;--ink:#eef0f4;--mute:#a7adba;--line:#343846;--ac:#b29cff;--on:#1a1033;--bad:#ff9d94;color-scheme:dark}}
-:root[data-theme="dark"]{--bg:#131419;--card:#1d1f27;--soft:#282b35;--ink:#eef0f4;--mute:#a7adba;--line:#343846;--ac:#b29cff;--on:#1a1033;--bad:#ff9d94;color-scheme:dark}
+:root{--bg:#f4f3f8;--card:#fff;--soft:#eeecf5;--ink:#1b1828;--mute:#66617a;--line:#e3e0ee;--ac:#6235d9;--on:#fff;--bad:#b3261e;--good:#17703f;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#13111c;--card:#1d1a2a;--soft:#2a2639;--ink:#efedf7;--mute:#aaa5bd;--line:#332f45;--ac:#b29cff;--on:#1a1033;--bad:#ff9d94;--good:#7fd9a5;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#13111c;--card:#1d1a2a;--soft:#2a2639;--ink:#efedf7;--mute:#aaa5bd;--line:#332f45;--ac:#b29cff;--on:#1a1033;--bad:#ff9d94;--good:#7fd9a5;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
-main{max-width:560px;margin:auto;padding:20px 14px 110px}
-h1{margin:0;font-size:1.5rem;letter-spacing:-.02em}
+main{max-width:520px;margin:auto;padding:20px 16px 110px}
+h1{margin:0;font-size:1.55rem;letter-spacing:-.02em}
 p{margin:0}
-.sub,.meta{color:var(--mute);font-size:.9rem}
-button,select,input,.pick{font:inherit;color:var(--ink)}
-button,.pick{cursor:pointer;border:0;border-radius:10px;background:var(--soft);padding:10px 14px;min-height:44px}
+.sub{color:var(--mute);font-size:.9rem}
+button{font:inherit;cursor:pointer;border:0;border-radius:12px;background:var(--soft);color:var(--ink);min-height:44px;padding:10px 14px}
 button:disabled{opacity:.45;cursor:default}
-.main{background:var(--ac);color:var(--on);font-weight:600}
-.pick{display:block;text-align:center;margin:16px 0;padding:18px;background:var(--card);border:2px dashed var(--ac);color:var(--ac);font-weight:600}
-.pick input{position:absolute;opacity:0;width:1px}
-.pick:focus-within{outline:3px solid var(--ac)}
-.pick.alt{margin-top:-8px;padding:10px;border:1px solid var(--line);color:var(--ink);font-weight:400}
-article{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:14px;display:grid;gap:12px}
-header{display:flex;gap:10px;align-items:start}
-header div{flex:1;min-width:0}
-strong{display:block;overflow-wrap:anywhere;line-height:1.3}
-.del{background:none;color:var(--mute);min-height:0;padding:2px 4px;font-size:.9rem}
-video{width:100%;height:210px;background:#000;border-radius:10px}
-.bar{height:8px;background:var(--soft);border-radius:4px;position:relative}
-.bar i{position:absolute;top:0;bottom:0;left:0;right:0;background:var(--ac);border-radius:4px}
-.trim{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.trim div{display:grid;gap:6px}
-label{display:grid;gap:4px;font-size:.9rem;color:var(--mute)}
-input,select{width:100%;min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);font-size:1rem}
+.primary{display:block;width:100%;max-width:488px;margin:auto;min-height:50px;background:var(--ac);color:var(--on);font-weight:600}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+.pick{display:grid;place-items:center;gap:4px;margin-top:18px;padding:36px 16px;border:2px dashed var(--ac);border-radius:18px;background:var(--card);color:var(--ac);font-weight:600;cursor:pointer}
+.pick span{color:var(--mute);font-weight:400;font-size:.9rem}
+.has .pick{padding:12px;border-width:1px}
+.has .pick span{display:none}
+.alt{display:block;text-align:center;padding:12px;color:var(--mute);font-size:.9rem;text-decoration:underline;cursor:pointer}
+.pick:focus-within,.alt:focus-within{outline:3px solid var(--ac)}
+article{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;margin-top:14px}
+video{display:block;width:100%;height:220px;background:#000}
+.body{padding:14px;display:grid;gap:18px}
+.top{display:flex;gap:10px;align-items:start}
+.top div{flex:1;min-width:0}
+strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+section{display:grid;gap:8px}
+.row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;font-weight:600}
+.row span{font-weight:400;font-size:.9rem;color:var(--mute);font-variant-numeric:tabular-nums}
+.range{position:relative;height:32px}
+.track{position:absolute;left:14px;right:14px;top:13px;height:6px;border-radius:3px;background:var(--soft)}
+.track i{position:absolute;top:0;bottom:0;background:var(--ac)}
+.range input{position:absolute;inset:0;width:100%;margin:0;background:none;pointer-events:none;-webkit-appearance:none;appearance:none}
+.range input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:28px;height:28px;border-radius:50%;background:var(--card);border:5px solid var(--ac);cursor:grab}
+.range input::-moz-range-thumb{pointer-events:auto;width:18px;height:18px;border-radius:50%;background:var(--card);border:5px solid var(--ac)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sizes{display:flex;flex-wrap:wrap;gap:8px}
+.sizes input{position:absolute;opacity:0;width:1px}
+.sizes span{display:block;padding:9px 15px;border:1px solid var(--line);border-radius:99px;cursor:pointer}
+.sizes input:checked+span{background:var(--ac);border-color:var(--ac);color:var(--on);font-weight:600}
+.sizes input:focus-visible+span{outline:3px solid var(--ac);outline-offset:2px}
+.sizes input:disabled+span{opacity:.5}
 progress{width:100%;accent-color:var(--ac)}
 .st:empty{display:none}
-.st{font-size:.95rem}
 .err{color:var(--bad)}
-footer{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:12px 14px calc(12px + env(safe-area-inset-bottom,0px))}
-footer button{display:block;width:100%;max-width:532px;margin:auto}
+.ok{color:var(--good);font-weight:600}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))}
 </style>
 </head>
 <body>
 <main>
 <h1>Recorta y comprime</h1>
-<p class="sub">Tus videos se procesan en este dispositivo.</p>
-<label class="pick">+ Elegir videos<input id="files" type="file" accept="video/*" multiple></label>
-<label class="pick alt">Elegir desde Archivos<input id="files2" type="file" multiple></label>
-<p class="sub" id="msg" role="status">Cargando el motor de video…</p>
-<div id="list" style="margin-top:12px"></div>
+<p class="sub">Todo se procesa en tu dispositivo. Versión del 23/12.</p>
+<label class="pick">+ Elegir videos<span>Podés elegir varios a la vez</span><input id="f1" type="file" accept="video/*" multiple></label>
+<label class="alt">¿No lo lee? Elegir desde Archivos<input id="f2" type="file" multiple></label>
+<p class="sub" id="msg" role="status"></p>
+<div id="list"></div>
 </main>
-<footer><button class="main" id="go" disabled>Comprimir videos</button></footer>
+<footer hidden><button class="primary" id="go" disabled>Comprimir video</button></footer>
 <script type="module">
-const $=id=>document.getElementById(id), queue=[];
-let M, busy=false;
-const mb=n=>(n/1048576).toFixed(1)+" MB";
-const RATES={2160:12e6,1440:8e6,1080:4e6,720:2e6,480:9e5,360:55e4,240:3e5};
-const refresh=()=>{
-  const n=queue.filter(v=>v.ready&&!v.blob).length;
-  $("go").disabled=busy||!M||!n;
-  $("go").textContent=busy?"Comprimiendo…":n?`Comprimir ${n} video${n>1?"s":""}`:"Comprimir videos";
-};
-try{
-  M=await import("https://cdn.jsdelivr.net/npm/mediabunny@1.25.0/+esm");
-  $("msg").textContent=("VideoEncoder" in window)?"":"Este navegador no puede comprimir video. Probá con Chrome actualizado.";
-}catch{$("msg").textContent="No se pudo cargar el motor de video. Revisá tu conexión y recargá la página."}
-refresh();
+const $=id=>document.getElementById(id), queue=[], CAP=600*1048576;
+const RATES={240:3e5,360:55e4,480:9e5,720:2e6,1080:4e6,1440:8e6,2160:12e6};
+let M, busy=false, held=0, n=0, chain=Promise.resolve(), downloads=null;
+window.claude?.use("downloads").then(d=>downloads=d).catch(()=>{});
+const mb=b=>(b/1048576).toFixed(1)+" MB";
+const time=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,"0")}`;
+const lib=import("https://cdn.jsdelivr.net/npm/mediabunny@1.25.0/+esm").then(m=>{
+  M=m;
+  if(!("VideoEncoder" in window)) $("msg").textContent="Este navegador no puede comprimir video. Probá con Chrome actualizado.";
+});
+lib.catch(()=>$("msg").textContent="No se pudo cargar el motor de video. Revisá tu conexión y recargá la página.");
 
-$("files").onchange=$("files2").onchange=e=>{
+function refresh(){
+  const k=queue.filter(v=>v.ready&&!v.blob).length;
+  $("go").disabled=busy||!k;
+  $("go").textContent=busy?"Comprimiendo…":k>1?`Comprimir ${k} videos`:"Comprimir video";
+  document.querySelector("footer").hidden=!queue.length;
+  document.body.classList.toggle("has",!!queue.length);
+}
+
+$("f1").onchange=$("f2").onchange=e=>{
   for(const f of e.target.files){
     if(f.type&&!f.type.startsWith("video/")) $("msg").textContent=`«${f.name}» no es un video.`;
     else add(f);
@@ -82,113 +100,147 @@ $("files").onchange=$("files2").onchange=e=>{
 
 function add(file){
   const el=document.createElement("article");
-  el.innerHTML=`<header><div><strong></strong><p class="meta">Leyendo datos… ${mb(file.size)}</p></div><button class="del">Quitar</button></header>
-  <video controls playsinline preload="metadata"></video>
-  <div class="bar"><i></i></div>
-  <div class="trim">
-   <div><label>Inicio (segundos)<input type="number" class="a" min="0" step="0.1" value="0" inputmode="decimal"></label><button class="sa">Marcar inicio</button></div>
-   <div><label>Fin (segundos)<input type="number" class="b" min="0" step="0.1" inputmode="decimal"></label><button class="sb">Marcar fin</button></div>
-  </div>
-  <label>Tamaño de salida<select class="size"></select></label>
-  <progress max="1" value="0" hidden></progress><p class="st" role="status"></p>
-  <button class="save main" hidden>Guardar video</button>`;
-  const q=s=>el.querySelector(s), v={file,el,q,ready:false,short:0};
+  el.innerHTML=`<video controls playsinline preload="metadata"></video>
+  <div class="body">
+   <div class="top"><div><strong></strong><p class="sub meta">${mb(file.size)}</p></div><button class="del">Quitar</button></div>
+   <section class="cut" hidden>
+    <div class="row">Recortar <span class="times"></span></div>
+    <div class="range"><div class="track"><i></i></div>
+     <input type="range" class="a" min="0" step="0.1" aria-label="Inicio"><input type="range" class="b" min="0" step="0.1" aria-label="Fin"></div>
+    <div class="two"><button class="sa">Empezar acá</button><button class="sb">Terminar acá</button></div>
+   </section>
+   <section class="out" hidden><div class="row">Tamaño de salida <span class="orig"></span></div><div class="sizes"></div></section>
+   <progress max="1" value="0" hidden></progress>
+   <p class="st" role="status"></p>
+   <button class="retry" hidden>Reintentar</button>
+   <button class="save primary" hidden>Guardar video</button>
+  </div>`;
+  const q=s=>el.querySelector(s), v={file,el,q,id:++n,ready:false};
   q("strong").textContent=file.name;
-  const vid=q("video"), url=URL.createObjectURL(file);
-  const bar=()=>{
-    const d=vid.duration;if(!isFinite(d)||!d)return;
-    const a=Math.min(+q(".a").value||0,d), b=Math.min(+q(".b").value||d,d);
-    q(".bar i").style.left=a/d*100+"%";q(".bar i").style.right=(100-Math.max(a,b)/d*100)+"%";
-  };
-  const changed=()=>{v.blob=null;q(".save").hidden=true;q(".st").textContent="";bar();refresh()};
-  const setup=()=>{
-    if(v.ready)return;
-    const s=Math.min(vid.videoWidth,vid.videoHeight)||0;
-    v.short=s;v.ready=true;
-    const sizes=s?[s,...Object.keys(RATES).map(Number).filter(x=>x<s).reverse()]:[0];
-    for(const x of sizes) q(".size").add(new Option(x===s?(s?`${s}p (igual al original)`:"Igual al original"):`${x}p (original: ${s}p)`,x));
-    if(s>720) q(".size").value=720;
-    q(".meta").textContent="Original: "+(s?`${s}p (${vid.videoWidth}×${vid.videoHeight}), `:"")+mb(file.size);
-    if(isFinite(vid.duration))q(".b").value=(Math.floor(vid.duration*10)/10).toFixed(1);
-    bar();refresh();
-  };
-  vid.onloadedmetadata=setup;vid.onerror=setup;
-  vid.src=url;
-  q(".a").oninput=q(".b").oninput=q(".size").onchange=changed;
-  q(".sa").onclick=()=>{q(".a").value=vid.currentTime.toFixed(1);changed()};
-  q(".sb").onclick=()=>{q(".b").value=vid.currentTime.toFixed(1);changed()};
-  q(".del").onclick=()=>{URL.revokeObjectURL(url);queue.splice(queue.indexOf(v),1);el.remove();refresh()};
+  v.url=URL.createObjectURL(file);q("video").src=v.url;
+  q(".del").onclick=()=>{URL.revokeObjectURL(v.url);if(v.data)held-=file.size;v.data=null;v.gone=true;queue.splice(queue.indexOf(v),1);el.remove();refresh()};
+  q(".a").oninput=()=>move(v,"a");
+  q(".b").oninput=()=>move(v,"b");
+  q(".sa").onclick=()=>{q(".a").value=q("video").currentTime;move(v,"a",false)};
+  q(".sb").onclick=()=>{q(".b").value=q("video").currentTime;move(v,"b",false)};
+  q(".sizes").onchange=()=>changed(v);
   q(".save").onclick=()=>save(v);
+  q(".retry").onclick=()=>chain=chain.then(()=>prepare(v));
   queue.push(v);$("list").append(el);refresh();
+  chain=chain.then(()=>prepare(v));
 }
 
-function save(v){
-  const a=document.createElement("a");
-  a.href=URL.createObjectURL(v.blob);
-  a.download=v.file.name.replace(/\.[^.]+$/,"")+"-comprimido.mp4";
-  document.body.append(a);a.click();a.remove();
-  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+function changed(v){v.blob=null;v.q(".save").hidden=true;v.q(".st").textContent="";refresh()}
+
+function move(v,k,drag=true){
+  const q=v.q, A=q(".a"), B=q(".b"), d=v.dur;
+  let a=+A.value, b=+B.value;
+  if(b-a<.5){
+    if(!drag){if(k==="a")b=d;else a=0}
+    else if(k==="a")a=b-.5;else b=a+.5;
+  }
+  A.value=a;B.value=b;A.style.zIndex=a>d/2?1:0;
+  q(".track i").style.left=a/d*100+"%";
+  q(".track i").style.right=100-b/d*100+"%";
+  q(".times").textContent=`${time(a)} a ${time(b)} (dura ${time(b-a)})`;
+  if(k){if(drag)q("video").currentTime=k==="a"?a:b;changed(v)}
 }
 
-// Lee el archivo por partes y reintenta: evita el «network error» de lecturas cortadas
-async function load(v){
-  const f=v.file;
-  if(f.size>600*1048576) return new M.BlobSource(f);
-  const data=new Uint8Array(f.size), step=4*1048576;
+// Lee por partes, con reintentos y un segundo método si el primero falla
+const chunk=blob=>blob.arrayBuffer().catch(()=>new Promise((ok,no)=>{
+  const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(r.error);r.readAsArrayBuffer(blob);
+}));
+async function read(v){
+  const f=v.file, data=new Uint8Array(f.size), step=4*1048576;
   for(let i=0;i<f.size;i+=step){
     for(let t=1;;t++){
-      try{data.set(new Uint8Array(await f.slice(i,i+step).arrayBuffer()),i);break}
-      catch(e){
-        if(t>=4) throw e;
-        await new Promise(r=>setTimeout(r,700*t));
-      }
+      try{data.set(new Uint8Array(await chunk(f.slice(i,i+step))),i);break}
+      catch(e){if(t>=4)throw e;await new Promise(r=>setTimeout(r,700*t))}
     }
-    v.q(".st").textContent=`Leyendo archivo… ${Math.min(100,Math.round((i+step)/f.size*100))} %`;
+    v.q(".st").textContent=`Preparando el video… ${Math.min(100,Math.round((i+step)/f.size*100))} %`;
   }
-  return new M.BufferSource(data);
+  return data;
+}
+
+// Lee apenas se elige, mientras el teléfono todavía da acceso al archivo
+async function prepare(v){
+  if(v.gone)return;
+  const q=v.q;
+  q(".retry").hidden=true;q(".st").className="st";q(".st").textContent="Preparando el video…";
+  try{
+    await lib;
+    if(!v.data&&held+v.file.size<=CAP){
+      const data=await read(v);
+      if(v.gone)return;
+      v.data=data;held+=v.file.size;
+    }
+    const input=new M.Input({source:v.data?new M.BufferSource(v.data):new M.BlobSource(v.file),formats:M.ALL_FORMATS});
+    const track=await input.getPrimaryVideoTrack();
+    if(!track)throw Error("no se encontró video en el archivo");
+    v.w=track.displayWidth;v.h=track.displayHeight;v.dur=await input.computeDuration();
+    const s=Math.min(v.w,v.h);
+    const list=[s,...Object.keys(RATES).map(Number).filter(x=>x<s-15).reverse()];
+    const def=list.includes(720)?720:s;
+    q(".meta").textContent=`${v.w}×${v.h}, ${mb(v.file.size)}, dura ${time(v.dur)}`;
+    q(".orig").textContent=`Original: ${s}p`;
+    q(".sizes").innerHTML=list.map(x=>`<label><input type="radio" name="s${v.id}" value="${x}"${x===def?" checked":""}><span>${x}p${x===s?" (original)":""}</span></label>`).join("");
+    q(".a").max=q(".b").max=v.dur;q(".a").value=0;q(".b").value=v.dur;
+    q(".cut").hidden=q(".out").hidden=false;q(".st").textContent="";
+    move(v);v.ready=true;refresh();
+  }catch(e){
+    q(".st").className="st err";
+    q(".st").textContent=`No se pudo leer el video. Si está en Google Fotos o Drive, descargalo primero al teléfono. Detalle: ${e.name}: ${e.message}`;
+    q(".retry").hidden=false;
+  }
 }
 
 async function compress(v){
-  const q=v.q, start=+q(".a").value||0, endIn=+q(".b").value||undefined, size=+q(".size").value;
-  if(endIn!==undefined&&endIn<=start) throw Error("el fin tiene que ser posterior al inicio");
-  v.stage="al leer el archivo";
-  const source=await load(v);
-  v.stage="al comprimir";
+  const q=v.q, start=+q(".a").value, b=+q(".b").value, end=b>=v.dur-.15?v.dur:b;
+  const s=Math.min(v.w,v.h), out=+q(".sizes input:checked").value;
+  const source=v.data?new M.BufferSource(v.data):v.file.size<=CAP?new M.BufferSource(await read(v)):new M.BlobSource(v.file);
   const input=new M.Input({source,formats:M.ALL_FORMATS});
-  const track=await input.getPrimaryVideoTrack();
-  if(!track) throw Error("no se encontró video en el archivo");
-  const w=track.displayWidth,h=track.displayHeight,s=Math.min(w,h);
-  const out=size&&size<s?size:s, dur=await input.computeDuration();
   const preset=RATES[out]||4e6*Math.pow(out*out*16/9/2073600,.75);
-  const bitrate=Math.round(Math.max(15e4,Math.min(preset,v.file.size*8/dur*.8)));
+  const bitrate=Math.round(Math.max(15e4,Math.min(preset,v.file.size*8/v.dur*.8)));
   const video={bitrate,codec:"avc",forceTranscode:true};
-  if(out<s) video[w>h?"height":"width"]=out;
-  else if(w%2||h%2) Object.assign(video,{width:w-w%2,height:h-h%2,fit:"fill"});
+  if(out<s)video[v.w>v.h?"height":"width"]=out;
+  else if(v.w%2||v.h%2)Object.assign(video,{width:v.w-v.w%2,height:v.h-v.h%2,fit:"fill"});
   const output=new M.Output({format:new M.Mp4OutputFormat(),target:new M.BufferTarget()});
-  const c=await M.Conversion.init({input,output,video,audio:{bitrate:128000},trim:{start,end:Math.min(endIn??dur,dur)}});
-  if(!c.isValid||c.discardedTracks.some(d=>d.track.type==="video")) throw Error("este navegador no puede convertir ese formato");
+  const c=await M.Conversion.init({input,output,video,audio:{bitrate:128000},trim:{start,end}});
+  if(!c.isValid||c.discardedTracks.some(d=>d.track.type==="video"))throw Error("este navegador no puede convertir ese formato");
   q(".st").textContent="Comprimiendo…";
   c.onProgress=p=>{q("progress").value=p;q(".st").textContent=`Comprimiendo… ${Math.round(p*100)} %`};
   await c.execute();
   v.blob=new Blob([output.target.buffer],{type:"video/mp4"});
-  const mute=c.discardedTracks.some(d=>d.track.type==="audio");
-  q(".st").textContent=`Listo: de ${mb(v.file.size)} a ${mb(v.blob.size)}, en ${out}p.`+(mute?" El audio no se pudo convertir.":"")+(v.blob.size>=v.file.size?" No bajó de peso: elegí un tamaño menor.":"");
+  const less=Math.round((1-v.blob.size/v.file.size)*100);
+  q(".st").className="st "+(less>0?"ok":"err");
+  q(".st").textContent=(less>0?`Listo: de ${mb(v.file.size)} a ${mb(v.blob.size)} (${less} % menos), en ${out}p.`:`Quedó en ${mb(v.blob.size)} y no bajó de peso. Elegí un tamaño menor.`)+(c.discardedTracks.some(d=>d.track.type==="audio")?" El audio no se pudo convertir.":"");
   q(".save").hidden=false;
+}
+
+async function save(v){
+  const filename=v.file.name.replace(/\.[^.]+$/,"")+"-comprimido.mp4";
+  try{
+    if(downloads)await downloads.save({filename,data:v.blob});
+    else{
+      const a=document.createElement("a");a.href=URL.createObjectURL(v.blob);a.download=filename;
+      document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    }
+  }catch{v.q(".st").textContent="No se guardó el archivo. Volvé a tocar «Guardar video»."}
 }
 
 $("go").onclick=async()=>{
   busy=true;refresh();
   for(const v of [...queue]){
-    if(v.blob||!v.ready||!queue.includes(v)) continue;
-    const locked=v.el.querySelectorAll("input,select,.sa,.sb,.del");
-    locked.forEach(x=>x.disabled=true);
-    v.q(".st").classList.remove("err");v.q("progress").value=0;v.q("progress").hidden=false;v.stage="al preparar";
+    if(v.blob||!v.ready||!queue.includes(v))continue;
+    const lock=v.el.querySelectorAll("input,.two button,.del");
+    lock.forEach(x=>x.disabled=true);
+    v.q(".st").className="st";v.q("progress").value=0;v.q("progress").hidden=false;
     try{await compress(v)}
     catch(e){
-      v.q(".st").classList.add("err");
-      v.q(".st").textContent=`No se pudo comprimir. Falló ${v.stage}. Detalle: ${e.name}: ${String(e.message).replace(/\.$/,"")}. Al ${Math.round(v.q("progress").value*100)} %. Video: ${mb(v.file.size)}.`+(v.stage==="al leer el archivo"?" Quitalo y elegilo de nuevo con «Elegir desde Archivos».":"");
+      v.q(".st").className="st err";
+      v.q(".st").textContent=`No se pudo comprimir. Detalle: ${e.name}: ${e.message}. Al ${Math.round(v.q("progress").value*100)} %. Video: ${mb(v.file.size)}.`;
     }
-    v.q("progress").hidden=true;locked.forEach(x=>x.disabled=false);
+    v.q("progress").hidden=true;lock.forEach(x=>x.disabled=false);
   }
   busy=false;refresh();
 };
