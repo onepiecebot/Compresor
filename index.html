@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Recorta y comprime</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#6235d9">
+<link rel="icon" href="icon-192.png">
 <style>
 :root{--bg:#f3f4f6;--card:#fff;--soft:#eceef2;--ink:#17191f;--mute:#5d6370;--line:#dde0e6;--ac:#6235d9;--on:#fff;--bad:#b3261e;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#131419;--card:#1d1f27;--soft:#282b35;--ink:#eef0f4;--mute:#a7adba;--line:#343846;--ac:#b29cff;--on:#1a1033;--bad:#ff9d94;color-scheme:dark}}
@@ -190,5 +193,6 @@ $("go").onclick=async()=>{
   busy=false;refresh();
 };
 </script>
+<script>if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});</script>
 </body>
 </html>
