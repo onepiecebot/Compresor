@@ -93,7 +93,7 @@ if(job){$("msg").textContent="La última compresión se interrumpió: "+job+".";
 const drop=v=>{if(v.tmp){tmp.removeEntry(v.tmp).catch(()=>{});v.tmp=null}};
 
 const unread=e=>e.name==="NotReadableError"||/network error/i.test(e.message);
-const NOREAD="El celular no dejó leer el archivo. Si está en Drive o Google Fotos, descárgalo primero. Después quítalo de la lista y vuelve a elegirlo.";
+const NOREAD="El celular no dejó leer el archivo. Quítalo de la lista y vuelve a elegirlo; si se repite, elígelo desde la app Archivos en vez de la Galería.";
 // Lee por partes y reintenta: Android a veces corta la lectura ("network error")
 async function chunk(f,a){
   for(let n=1;;n++){
@@ -102,9 +102,9 @@ async function chunk(f,a){
   }
 }
 function sizes(v,w,h){
-  const p=Math.min(w,h), sel=v.q(".res");
+  const p=Math.min(w,h), sel=v.q(".res"), old=+sel.value;
   sel.innerHTML=[p,...[2160,1440,1080,720,480,360,240].filter(x=>x<p)].map(x=>`<option value="${x}">${x}p${x===p?" (igual al original)":""}</option>`).join("");
-  sel.value=p>720?720:p;
+  sel.value=old&&old<=p?old:p>720?720:p;
   v.q(".or").textContent="Original: "+p+"p ("+w+"×"+h+")";
 }
 // Copia local apenas se elige: se comprime desde la copia y no desde el archivo del celular
@@ -112,7 +112,7 @@ async function prepare(v){
   if(!queue.includes(v)) return;
   const f=v.file;
   v.q(".st").textContent="Preparando video…";
-  v.src=f;
+  v.src=f;v.failed=null;
   try{
     const e=await navigator.storage.estimate();
     if(tmp&&e.quota-e.usage>f.size*3){
@@ -122,13 +122,18 @@ async function prepare(v){
       await out.close();
       v.src=await h.getFile();
     }
-  }catch{}
+  }catch(e){v.failed=e}
   v.q(".st").textContent="";
   try{
     const t=await new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS}).getPrimaryVideoTrack();
     sizes(v,t.displayWidth,t.displayHeight);
     v.fps=(await t.computePacketStats(120)).averagePacketRate||30;
-  }catch(e){if(unread(e)) v.q(".st").textContent=NOREAD}
+  }catch(e){v.failed=e}
+  if(v.failed&&unread(v.failed)) v.q(".st").textContent=NOREAD+" Detalle: "+v.failed.name+": "+v.failed.message;
+  // La vista previa usa la copia, así el original se lee una sola vez
+  if(v.url) URL.revokeObjectURL(v.url);
+  v.url=URL.createObjectURL(v.src.slice(0,v.src.size,f.type));
+  if(!busy) v.q("video").src=v.url;
 }
 let chain=Promise.resolve();
 const refresh=()=>{$("go").disabled=busy||!M||!queue.some(v=>!v.done);$("stop").hidden=!busy;$("all").hidden=busy||queue.filter(v=>v.blob).length<2};
@@ -140,7 +145,7 @@ function reset(v){
 
 function add(file){
   const el=document.createElement("article");
-  el.innerHTML=`<strong></strong><video controls playsinline preload="auto"></video>
+  el.innerHTML=`<strong></strong><video controls playsinline preload="metadata"></video>
   <div class="row"><label>Tamaño de salida <select class="res"><option value="0">Original</option></select></label><span class="or"></span></div>
   <div class="row"><label>Peso máximo (MB) <input type="number" class="max" min="1" step="any" placeholder="sin límite"></label><span class="om"></span></div>
   <details><summary>✂ Recortar</summary>
@@ -155,8 +160,7 @@ function add(file){
   const q=s=>el.querySelector(s), v={file,el,q,fps:30};
   q("strong").textContent=file.name;
   q(".om").textContent="Original: "+mb(file.size);
-  const vid=q("video"), url=URL.createObjectURL(file);
-  v.url=url;if(!busy) vid.src=url;
+  const vid=q("video");
   v.ready=chain=chain.then(()=>prepare(v)).catch(()=>{});
   const frame=()=>Math.floor(vid.currentTime*v.fps+0.01);
   const seek=t=>{vid.pause();vid.currentTime=Math.min(Math.max(t,0),vid.duration||0)};
@@ -174,7 +178,7 @@ function add(file){
     vid.ontimeupdate=()=>{if(vid.currentTime>=end){vid.pause();vid.ontimeupdate=null}};
     vid.play();
   };
-  q(".del").onclick=()=>{URL.revokeObjectURL(url);drop(v);if(v.copy) tmp.removeEntry(v.copy).catch(()=>{});queue.splice(queue.indexOf(v),1);el.remove();refresh()};
+  q(".del").onclick=()=>{URL.revokeObjectURL(v.url);drop(v);if(v.copy) tmp.removeEntry(v.copy).catch(()=>{});queue.splice(queue.indexOf(v),1);el.remove();refresh()};
   q(".save").onclick=()=>save(v);
   queue.push(v);$("list").append(el);refresh();
 }
@@ -203,6 +207,7 @@ if(window.VideoEncoder){
 async function compress(v){
   cbr=true;
   await v.ready;
+  if(v.failed) await prepare(v);
   const input=new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS});
   const track=await input.getPrimaryVideoTrack();
   if(!track) throw Error("no se encontró video en el archivo");
@@ -284,7 +289,7 @@ const rest=()=>{clearTimeout(idle);if(busy) idle=setTimeout(dim,30000,true)};
 $("dim").onclick=()=>{dim(false);rest()};
 $("go").onclick=async()=>{
   if(folder&&await folder.requestPermission({mode:"readwrite"}).catch(()=>"")!=="granted"){folder=null;label()}
-  busy=true;stopped=false;refresh();awake();rest();$("dimp").textContent="Comprimiendo…";batch=queue.filter(v=>!v.done);batch.forEach(v=>v.len=len(v));queue.forEach(v=>{const x=v.q("video");x.pause();x.removeAttribute("src");x.load()});
+  busy=true;stopped=false;refresh();await chain;awake();rest();$("dimp").textContent="Comprimiendo…";batch=queue.filter(v=>!v.done);batch.forEach(v=>v.len=len(v));queue.forEach(v=>{const x=v.q("video");x.pause();x.removeAttribute("src");x.load()});
   for(const v of [...queue]){
     if(stopped) break;
     if(v.done||!queue.includes(v)) continue;
@@ -310,7 +315,7 @@ $("go").onclick=async()=>{
     }
     localStorage.removeItem("job");v.q("progress").hidden=true;v.q(".del").disabled=false;
   }
-  busy=false;current=null;refresh();queue.forEach(v=>v.q("video").src=v.url);clearTimeout(idle);$("dimp").textContent=$("msg").textContent=stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
+  busy=false;current=null;refresh();queue.forEach(v=>{if(v.url) v.q("video").src=v.url});clearTimeout(idle);$("dimp").textContent=$("msg").textContent=stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
 };
 $("stop").onclick=()=>{stopped=true;current?.cancel()};
 $("all").onclick=()=>queue.filter(v=>v.blob).forEach(save);
@@ -323,7 +328,9 @@ $("dir").onclick=async()=>{
     await idb("readwrite",s=>s.put(folder,"dir"));
   }catch(e){if(e.name!=="AbortError") $("msg").textContent="No se pudo usar esa carpeta. Prueba con otra, por ejemplo Películas."}
 };
-$("files").onchange=e=>{for(const f of e.target.files) add(f);e.target.value=""};
+// No vaciar la selección enseguida: Android puede soltar el permiso de lectura
+$("files").onclick=e=>e.target.value="";
+$("files").onchange=e=>{for(const f of e.target.files) add(f)};
 addEventListener("dragover",e=>e.preventDefault());
 addEventListener("drop",e=>{e.preventDefault();for(const f of e.dataTransfer.files) if(f.type.startsWith("video/")) add(f)});
 addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEvent=e;$("inst").hidden=false});
