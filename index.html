@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Recorta y comprime</title>
 <meta name="claude:search" content="Compresor y recortador de video en el navegador. Se eligen uno o varios videos, se recorta cada uno con una barra de dos manijas, se elige un tamaño que no supera al original y se guarda en MP4.">
+<link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#6235d9">
+<link rel="icon" href="icon-192.png">
 <style>
 :root{--bg:#f4f3f8;--card:#fff;--soft:#eeecf5;--ink:#1b1828;--mute:#66617a;--line:#e3e0ee;--ac:#6235d9;--on:#fff;--bad:#b3261e;--good:#17703f;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#13111c;--card:#1d1a2a;--soft:#2a2639;--ink:#efedf7;--mute:#aaa5bd;--line:#332f45;--ac:#b29cff;--on:#1a1033;--bad:#ff9d94;--good:#7fd9a5;color-scheme:dark}}
@@ -256,5 +258,6 @@ $("go").onclick=async()=>{
   busy=false;refresh();
 };
 </script>
+<script>if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});</script>
 </body>
 </html>
