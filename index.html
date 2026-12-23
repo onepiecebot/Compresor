@@ -33,6 +33,8 @@ h1,strong,summary{color:var(--ac)}
 summary{cursor:pointer;margin-top:8px;padding:8px 12px;border:1px solid var(--ac);border-radius:8px;font-weight:600}
 input[type=checkbox]{accent-color:var(--ac)}
 .row span{color:var(--mute)}
+.nm{flex:1;min-width:0}
+.nm input{width:100%;box-sizing:border-box;font:inherit}
 </style>
 </head>
 <body>
@@ -41,11 +43,12 @@ input[type=checkbox]{accent-color:var(--ac)}
 <button id="inst" hidden>Instalar app</button>
 <p>Tus videos se procesan en este dispositivo.</p>
 <p id="wl"></p>
-<label class="pick">Elegir videos<input id="files" type="file" accept="video/*" multiple></label>
+<label class="pick">Elegir videos<input id="files" type="file" accept="video/*,application/octet-stream" multiple></label>
 <div id="list"></div>
 <div class="row"><button id="dir" hidden>Elegir carpeta</button><span id="dirn"></span></div>
 <div class="row">
 <label><input type="checkbox" id="clean"> Borrar metadatos</label>
+<label><input type="checkbox" id="beep"> Sonido al terminar</label>
 </div>
 <div class="row"><button class="main" id="go" disabled>Comprimir cola</button><button id="stop" hidden>Cancelar</button><button id="all" hidden>Guardar todos</button></div>
 <p id="msg" role="status">Cargando el motor de video…</p>
@@ -56,8 +59,8 @@ const $=id=>document.getElementById(id), queue=[], mb=n=>(n/1048576).toFixed(1)+
 let M, tmp=null, folder=null, lock=null, busy=false, current=null, stopped=false, installEvent;
 
 async function awake(){
-  if(lock&&!lock.released) return;
-  try{lock=await navigator.wakeLock.request("screen");$("wl").textContent="La pantalla queda encendida mientras la app está a la vista."}
+  if(!busy||(lock&&!lock.released)) return;
+  try{const l=await navigator.wakeLock.request("screen");lock?.release();lock=l;if(!busy) l.release();$("wl").textContent="La pantalla queda encendida solo mientras comprime."}
   catch{$("wl").textContent="No pude mantener la pantalla encendida. Desactiva el ahorro de batería y toca la pantalla."}
 }
 awake();
@@ -146,6 +149,7 @@ function reset(v){
 function add(file){
   const el=document.createElement("article");
   el.innerHTML=`<strong></strong><video controls playsinline preload="metadata"></video>
+  <div class="row"><label class="nm">Cambiar nombre <input type="text" class="name"></label><span>.mp4</span></div>
   <div class="row"><label>Tamaño de salida <select class="res"><option value="0">Original</option></select></label><span class="or"></span></div>
   <div class="row"><label>Peso máximo (MB) <input type="number" class="max" min="1" step="any" placeholder="sin límite"></label><span class="om"></span></div>
   <details><summary>✂ Recortar</summary>
@@ -159,6 +163,7 @@ function add(file){
   <button class="save main" hidden>Guardar video</button>`;
   const q=s=>el.querySelector(s), v={file,el,q,fps:30};
   q("strong").textContent=file.name;
+  q(".name").value="compr-"+file.name.replace(/\.[^.]+$/,"");
   q(".om").textContent="Original: "+mb(file.size);
   const vid=q("video");
   v.ready=chain=chain.then(()=>prepare(v)).catch(()=>{});
@@ -183,14 +188,16 @@ function add(file){
   queue.push(v);$("list").append(el);refresh();
 }
 
+const outName=v=>(v.q(".name").value.trim()||"compr-"+v.file.name.replace(/\.[^.]+$/,"")).replace(/\.mp4$/i,"").replace(/[\\/:*?"<>|]/g,"-").replace(/^\.+/,"")||"compr-video";
+
 function save(v){
   const a=document.createElement("a");
-  a.href=URL.createObjectURL(v.blob);a.download=v.stem+"-comprimido.mp4";a.click();
+  a.href=URL.createObjectURL(v.blob);a.download=outName(v)+".mp4";a.click();
 }
 async function keep(v){
   let name;
   for(let n=1;;n++){
-    name=v.stem+"-comprimido"+(n>1?"-"+n:"")+".mp4";
+    name=outName(v)+(n>1?"-"+n:"")+".mp4";
     try{await folder.getFileHandle(name)}catch(e){if(e.name==="NotFoundError") break;throw e}
   }
   const out=await (await folder.getFileHandle(name,{create:true})).createWritable();
@@ -222,7 +229,6 @@ async function compress(v){
   const height=Math.min(+v.q(".res").value||Infinity,w,h), preset=4e6*(height/1080)**1.75;
   const limit=Math.min(source*0.85,max>0?max*1048576*8*0.95/secs:Infinity);
   const rate=Math.max(Math.min(preset,limit*0.75-sound),100000);
-  v.stem=clean?"video":v.file.name.replace(/\.[^.]+$/,"");
   v.info=w+"×"+h+", "+track.codec+", "+Math.round(fps)+" fps, "+mb(v.file.size)+", "+Math.round(dur)+" s";
   v.pct=0;v.est="";
   localStorage.setItem("job",v.file.name+", "+v.info+", al 0 %");
@@ -287,7 +293,20 @@ const dim=on=>{$("dim").hidden=!on;document.querySelector('meta[name="theme-colo
 const rest=()=>{clearTimeout(idle);if(busy) idle=setTimeout(dim,30000,true)};
 ["pointerdown","keydown","scroll"].forEach(n=>addEventListener(n,rest,{passive:true}));
 $("dim").onclick=()=>{dim(false);rest()};
+let ac;
+function beep(ok){
+  if(!$("beep").checked||!ac) return;
+  ac.resume();
+  (ok?[880,1320]:[440,300]).forEach((f,i)=>{
+    const o=ac.createOscillator(), g=ac.createGain(), t=ac.currentTime+i*0.22;
+    o.frequency.value=f;g.gain.value=0.4;o.connect(g).connect(ac.destination);o.start(t);o.stop(t+0.18);
+  });
+}
+$("beep").checked=localStorage.getItem("beep")==="1";
+$("beep").onchange=e=>{localStorage.setItem("beep",e.target.checked?"1":"");ac??=new AudioContext();beep(true)};
 $("go").onclick=async()=>{
+  ac??=new AudioContext();ac.resume();
+  let failed=false;
   if(folder&&await folder.requestPermission({mode:"readwrite"}).catch(()=>"")!=="granted"){folder=null;label()}
   busy=true;stopped=false;refresh();await chain;awake();rest();$("dimp").textContent="Comprimiendo…";batch=queue.filter(v=>!v.done);batch.forEach(v=>v.len=len(v));queue.forEach(v=>{const x=v.q("video");x.pause();x.removeAttribute("src");x.load()});
   for(const v of [...queue]){
@@ -309,13 +328,13 @@ $("go").onclick=async()=>{
       v.q(".st").textContent=note;
       v.q(".save").hidden=!v.blob;
     }catch(e){
-      drop(v);v.blob=null;
+      failed=true;drop(v);v.blob=null;
       const why=unread(e)?NOREAD:/reclaim/i.test(e.message)?"El celular detuvo el compresor por inactividad o segundo plano.":e.name==="QuotaExceededError"?"Falta espacio libre.":"No se pudo comprimir.";
       v.q(".st").textContent=stopped?"Cancelado.":why+" Detalle: "+e.name+": "+e.message+". Al "+(v.pct||0)+" %. Video: "+(v.info||mb(v.file.size));
     }
     localStorage.removeItem("job");v.q("progress").hidden=true;v.q(".del").disabled=false;
   }
-  busy=false;current=null;refresh();queue.forEach(v=>{if(v.url) v.q("video").src=v.url});clearTimeout(idle);$("dimp").textContent=$("msg").textContent=stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
+  busy=false;current=null;refresh();queue.forEach(v=>{if(v.url) v.q("video").src=v.url});clearTimeout(idle);dim(false);lock?.release();lock=null;if(!stopped) beep(!failed);$("dimp").textContent=$("msg").textContent=stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
 };
 $("stop").onclick=()=>{stopped=true;current?.cancel()};
 $("all").onclick=()=>queue.filter(v=>v.blob).forEach(save);
@@ -329,7 +348,17 @@ $("dir").onclick=async()=>{
   }catch(e){if(e.name!=="AbortError") $("msg").textContent="No se pudo usar esa carpeta. Prueba con otra, por ejemplo Películas."}
 };
 // No vaciar la selección enseguida: Android puede soltar el permiso de lectura
-$("files").onclick=e=>e.target.value="";
+// Abre Archivos: el selector de fotos entrega videos que a veces no se pueden leer
+let plain=!window.showOpenFilePicker;
+$("files").onclick=async e=>{
+  e.target.value="";
+  if(plain) return;
+  e.preventDefault();
+  try{
+    const hs=await showOpenFilePicker({multiple:true,startIn:"videos",types:[{description:"Videos",accept:{"video/*":[".mp4",".m4v",".mov",".mkv",".webm",".3gp"]}}]});
+    for(const h of hs) add(await h.getFile());
+  }catch(x){if(x.name!=="AbortError"){plain=true;$("msg").textContent="No se pudo abrir Archivos. Toca «Elegir videos» otra vez."}}
+};
 $("files").onchange=e=>{for(const f of e.target.files) add(f)};
 addEventListener("dragover",e=>e.preventDefault());
 addEventListener("drop",e=>{e.preventDefault();for(const f of e.dataTransfer.files) if(f.type.startsWith("video/")) add(f)});
