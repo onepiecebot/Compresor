@@ -117,33 +117,41 @@ function sizes(v,w,h){
 async function prepare(v){
   if(!queue.includes(v)) return;
   const f=v.file;
-  v.q(".st").textContent="Preparando video…";
   v.src=f;v.failed=null;v.bad=false;
-  try{
-    const e=await navigator.storage.estimate();
-    if(tmp&&e.quota-e.usage>f.size*3){
-      v.copy="in"+Date.now();
-      const h=await tmp.getFileHandle(v.copy,{create:true}), out=await h.createWritable();
-      for(let a=0;a<f.size;a+=4194304) await out.write(await chunk(f,a));
-      await out.close();
-      v.src=await h.getFile();
-    }
-  }catch(e){v.failed=e}
-  v.q(".st").textContent="";
-  try{
+  const revisar=async()=>{
+    checking=true;awake();
+    const r=await check(v);
+    checking=false;
+    if(!busy){lock?.release();lock=null}
+    return r;
+  };
+  // Primero se revisa: un video dañado no se copia ni se prepara
+  const r=await revisar();
+  if(!v.bad){
+    v.q(".st").textContent="Preparando video…";
+    try{
+      const e=await navigator.storage.estimate();
+      if(tmp&&e.quota-e.usage>f.size*3){
+        v.copy="in"+Date.now();
+        const h=await tmp.getFileHandle(v.copy,{create:true}), out=await h.createWritable();
+        for(let a=0;a<f.size;a+=4194304) await out.write(await chunk(f,a));
+        await out.close();
+        v.src=await h.getFile();
+      }
+    }catch(e){v.failed=e}
+    v.q(".st").textContent="";
+    // Si no se pudo leer el original para revisarlo, se revisa la copia
+    if(r===false) await revisar();
+  }
+  if(!v.bad) try{
     const t=await new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS}).getPrimaryVideoTrack();
     sizes(v,t.displayWidth,t.displayHeight);
     v.fps=(await t.computePacketStats(120)).averagePacketRate||30;
   }catch(e){v.failed=e}
   if(v.failed&&unread(v.failed)) v.q(".st").textContent=NOREAD+" Detalle: "+v.failed.name+": "+v.failed.message;
-  // La vista previa usa la copia, así el original se lee una sola vez
   if(v.url) URL.revokeObjectURL(v.url);
   v.url=URL.createObjectURL(v.src.slice(0,v.src.size,f.type));
   if(!busy) v.q("video").src=v.url;
-  if(!(v.failed&&unread(v.failed))){
-    checking=true;awake();await check(v);checking=false;
-    if(!busy){lock?.release();lock=null}
-  }
   refresh();
 }
 let chain=Promise.resolve();
@@ -226,7 +234,7 @@ async function check(v){
     }
     v.q(".st").textContent="";
   }catch(e){
-    if(unread(e)||/reclaim/i.test(e.message)||e.name==="QuotaExceededError"||document.hidden){v.q(".st").textContent="No pude terminar de revisarlo.";return}
+    if(unread(e)||/reclaim/i.test(e.message)||e.name==="QuotaExceededError"||document.hidden){v.q(".st").textContent="No pude terminar de revisarlo.";return false}
     v.bad=true;
     v.q(".st").textContent="⚠️ Video dañado"+(t?" cerca del minuto "+Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0"):"")+why+". No se va a comprimir. Quítalo y vuelve a agregarlo cuando esté arreglado.";
     v.q(".st").closest("article").style.borderColor="#e05a5a";
