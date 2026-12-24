@@ -46,6 +46,7 @@ article canvas[hidden]{display:none}
 <p>Tus videos se procesan en este dispositivo.</p>
 <p id="wl"></p>
 <label class="pick">Elegir videos<input id="files" type="file" accept="video/*,application/octet-stream" multiple></label>
+<p id="total"></p>
 <div id="list"></div>
 <div class="row"><button id="dir" hidden>Elegir carpeta</button><span id="dirn"></span></div>
 <div class="row">
@@ -58,7 +59,7 @@ article canvas[hidden]{display:none}
 <div id="dim" hidden><p id="dimp"></p><p>Toca para volver</p></div>
 <script type="module">
 const $=id=>document.getElementById(id), queue=[], mb=n=>(n/1048576).toFixed(1)+" MB";
-let M, tmp=null, folder=null, lock=null, busy=false, current=null, stopped=false, checking=false, unwait, installEvent;
+let M, tmp=null, folder=null, lock=null, busy=false, current=null, stopped=false, checking=false, unwait, hid="", installEvent;
 
 async function awake(){
   if(!(busy||checking)||(lock&&!lock.released)) return;
@@ -75,11 +76,12 @@ const idb=(mode,fn)=>new Promise((res,rej)=>{
   o.onerror=rej;
   o.onsuccess=()=>{const r=fn(o.result.transaction("k",mode).objectStore("k"));r.onsuccess=()=>res(r.result);r.onerror=rej};
 });
-const label=()=>$("dirn").textContent=folder?"Los videos se guardan en la carpeta «"+folder.name+"».":"Sin carpeta elegida: usa «Guardar video».";
+const label=()=>(total(),$("dirn").textContent=folder?"Los videos se guardan en la carpeta «"+folder.name+"».":"Sin carpeta elegida: usa «Guardar video».");
 
 try{
   const root=await navigator.storage.getDirectory();
-  await root.removeEntry("tmp",{recursive:true}).catch(()=>{});
+  await navigator.locks.request("rc-tmp",{ifAvailable:true},l=>l&&root.removeEntry("tmp",{recursive:true}).catch(()=>{}));
+  navigator.locks.request("rc-tmp",{mode:"shared"},()=>new Promise(()=>{}));
   if("createWritable" in FileSystemFileHandle.prototype) tmp=await root.getDirectoryHandle("tmp",{create:true});
 }catch{}
 if(window.showDirectoryPicker){
@@ -99,13 +101,6 @@ const drop=v=>{if(v.tmp){tmp.removeEntry(v.tmp).catch(()=>{});v.tmp=null}};
 
 const unread=e=>e.name==="NotReadableError"||/network error/i.test(e.message);
 const NOREAD="El celular no dejó leer el archivo. Quítalo de la lista y vuelve a elegirlo; si se repite, elígelo desde la app Archivos en vez de la Galería.";
-// Lee por partes y reintenta: Android a veces corta la lectura ("network error")
-async function chunk(f,a){
-  for(let n=1;;n++){
-    try{return await f.slice(a,a+4194304).arrayBuffer()}
-    catch(e){if(n===4){const x=Error(e.message);x.name="NotReadableError";throw x}await new Promise(ok=>setTimeout(ok,n*700))}
-  }
-}
 function sizes(v,w,h){
   const p=Math.min(w,h), sel=v.q(".res"), old=+sel.value;
   sel.innerHTML=[p,...[2160,1440,1080,720,480,360,240].filter(x=>x<p)].map(x=>`<option value="${x}">${x}p${x===p?" (igual al original)":""}</option>`).join("");
@@ -114,6 +109,18 @@ function sizes(v,w,h){
   v.q(".or").textContent="Original: "+p+"p ("+w+"×"+h+")";
 }
 // Copia local apenas se elige: se comprime desde la copia y no desde el archivo del celular
+// No se puede leer el espacio libre: se prueba escribiendo un temporal de ese tamaño y se borra
+async function fits(bytes){
+  if(!tmp) return true;
+  const name="probe"+Date.now(), h=await tmp.getFileHandle(name,{create:true}), w=await h.createWritable(), block=new Uint8Array(8388608);
+  try{for(let a=0;a<bytes;a+=block.length) await w.write(block);return true}
+  catch{return false}
+  finally{await w.abort().catch(()=>{});await tmp.removeEntry(name).catch(()=>{})}
+}
+// Lo que puede ocupar: el peso del original, el doble si además se copia a la carpeta
+const need=f=>f.size*(folder?2:1);
+const falta=f=>"⚠️ No hay espacio suficiente para este video: hacen falta hasta "+mb(need(f))+" libres.";
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&busy) hid=" La pantalla se apagó o saliste de la app a las "+new Date().toLocaleTimeString()+"."});
 async function prepare(v){
   if(!queue.includes(v)) return;
   const f=v.file;
@@ -125,24 +132,14 @@ async function prepare(v){
     if(!busy){lock?.release();lock=null}
     return r;
   };
-  // Primero se revisa: un video dañado no se copia ni se prepara
+  // Primero se revisa: un video dañado no se prepara
   const r=await revisar();
   if(!v.bad){
     v.q(".st").textContent="Preparando video…";
-    try{
-      const e=await navigator.storage.estimate();
-      if(tmp&&e.quota-e.usage>f.size*3){
-        v.copy="in"+Date.now();
-        const h=await tmp.getFileHandle(v.copy,{create:true}), out=await h.createWritable();
-        for(let a=0;a<f.size;a+=4194304) await out.write(await chunk(f,a));
-        await out.close();
-        v.src=await h.getFile();
-      }
-    }catch(e){v.failed=e}
-    v.q(".st").textContent="";
     // Si no se pudo leer el original para revisarlo, se revisa la copia
     if(r===false) await revisar();
   }
+  if(!v.bad&&v.q(".st").textContent==="Preparando video…") v.q(".st").textContent="";
   if(!v.bad) try{
     const t=await new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS}).getPrimaryVideoTrack();
     sizes(v,t.displayWidth,t.displayHeight);
@@ -152,6 +149,15 @@ async function prepare(v){
   if(v.url) URL.revokeObjectURL(v.url);
   v.url=URL.createObjectURL(v.src.slice(0,v.src.size,f.type));
   if(!busy) v.q("video").src=v.url;
+  // Durante una compresión no se prueba, para no quitarle espacio
+  if(!busy&&!v.bad&&!(v.failed&&unread(v.failed))){
+    const prev=v.q(".st").textContent;
+    v.q(".st").textContent="Comprobando el espacio libre…";
+    checking=true;awake();
+    const ok=await fits(need(f));
+    checking=false;if(!busy){lock?.release();lock=null}
+    v.q(".st").textContent=ok?prev:falta(f);
+  }
   refresh();
 }
 let chain=Promise.resolve();
@@ -240,7 +246,13 @@ async function check(v){
     v.q(".st").closest("article").style.borderColor="#e05a5a";
   }
 }
-const refresh=()=>{$("go").disabled=busy||!M||!queue.some(v=>!v.done&&!v.bad);$("stop").hidden=!busy;$("all").hidden=busy||queue.filter(v=>v.blob).length<2};
+// Peor caso: cada video pesa como el original más un 10 %; con carpeta, el más grande queda dos veces al copiarse
+function total(){
+  const p=queue.filter(v=>!v.done&&!v.bad).map(v=>v.file.size*1.1);
+  const n=p.reduce((a,b)=>a+b,0)+(folder&&p.length?Math.max(...p):0);
+  $("total").textContent=p.length?"Lo que falta comprimir puede llegar a ocupar "+(n>=1073741824?(n/1073741824).toFixed(1)+" GB":mb(n))+". Compáralo con el espacio libre de tu celular."+(folder?"":" Sin carpeta, cada video que guardes ocupa el doble hasta que lo quites de la lista."):"";
+}
+const refresh=()=>{total();$("go").disabled=busy||!M||!queue.some(v=>!v.done&&!v.bad);$("stop").hidden=!busy;$("all").hidden=busy||queue.filter(v=>v.blob).length<2};
 function reset(v){
   if(!v.done||busy) return;
   v.done=false;v.blob=null;drop(v);v.q(".save").hidden=true;
@@ -329,8 +341,12 @@ if(window.VideoDecoder){
 }
 async function compress(v){
   cbr=true;
+  v.cause=null;
   await v.ready;
   if(v.failed) await prepare(v);
+  // Referencia nueva al original justo antes de usarlo
+  if(v.file.handle) v.src=await v.file.handle.getFile().catch(()=>v.file);
+  if(!await fits(need(v.file))){const x=Error("espacio");x.name="QuotaExceededError";throw x}
   if(v.bad) throw Error("el video está dañado");
   const input=new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS});
   const track=await input.getPrimaryVideoTrack();
@@ -361,7 +377,11 @@ async function compress(v){
     } else if(Math.min(w,h)>size) video[w>h?"height":"width"]=size;
     let handle;
     if(full&&tmp){v.tmp=Date.now()+".mp4";handle=await tmp.getFileHandle(v.tmp,{create:true})}
-    const target=handle?new M.StreamTarget(await handle.createWritable(),{chunked:true}):new M.BufferTarget();
+    let target;
+    if(handle){
+      const w=await handle.createWritable(), rec=p=>p.catch(x=>{v.cause??=x;throw x});
+      target=new M.StreamTarget(new WritableStream({write:c=>rec(w.write(c)),close:()=>rec(w.close()),abort:x=>w.abort(x)}),{chunked:true});
+    } else target=new M.BufferTarget();
     const output=new M.Output({format:new M.Mp4OutputFormat(handle?{fastStart:false}:{}),target});
     const c=await M.Conversion.init({input,output,video,audio:quiet?{discard:true}:{bitrate:sound},trim,...(clean&&{tags:{}})});
     if(!c.isValid||c.discardedTracks.some(d=>d.track.type==="video")) throw Error("este navegador no puede convertir ese formato ("+c.discardedTracks.map(d=>d.reason).join()+")");
@@ -442,9 +462,10 @@ $("beep").checked=localStorage.getItem("beep")==="1";
 $("beep").onchange=e=>{localStorage.setItem("beep",e.target.checked?"1":"");ac??=new AudioContext();beep(true)};
 $("go").onclick=async()=>{
   ac??=new AudioContext();ac.resume();
-  let failed=false;
+  let failed=false;hid="";
   if(folder&&await folder.requestPermission({mode:"readwrite"}).catch(()=>"")!=="granted"){folder=null;label()}
   busy=true;stopped=false;refresh();awake();await Promise.race([chain,new Promise(ok=>unwait=ok)]);awake();rest();$("dimp").textContent="Comprimiendo…";batch=queue.filter(v=>!v.done&&!v.bad);batch.forEach(v=>v.len=len(v));queue.forEach(v=>{const x=v.q("video");x.pause();x.removeAttribute("src");x.load()});
+  let lleno=false;
   for(const v of [...queue]){
     if(stopped) break;
     if(v.done||v.bad||!queue.includes(v)) continue;
@@ -464,13 +485,16 @@ $("go").onclick=async()=>{
       v.q(".st").textContent=note;
       v.q(".save").hidden=!v.blob;
     }catch(e){
+      const u=await navigator.storage.estimate();if(v.cause) e=v.cause;
       failed=true;if(e.at!=null&&e.name==="EncodingError") v.bad=true;drop(v);v.blob=null;
-      const why=unread(e)?NOREAD:e.at!=null&&e.name==="EncodingError"?"El decodificador del celular se trabó dos veces, cerca del minuto "+Math.floor(e.at/60)+":"+String(Math.floor(e.at%60)).padStart(2,"0")+". El video está dañado en esa parte y no se vuelve a procesar.":/reclaim/i.test(e.message)?"El celular detuvo el compresor por inactividad o segundo plano.":e.name==="QuotaExceededError"?"Falta espacio libre.":"No se pudo comprimir.";
-      v.q(".st").textContent=stopped?"Cancelado.":why+" Detalle: "+e.name+": "+e.message+". Al "+(v.pct||0)+" %. Video: "+(v.info||mb(v.file.size));
+      lleno=!/reclaim/i.test(e.message)&&(!!v.cause||/errored writable/i.test(e.message)||e.name==="QuotaExceededError");
+      const why=e.message==="espacio"?falta(v.file)+" Libera espacio, o guarda los videos listos y quítalos de la lista, y toca «Comprimir cola» para seguir.":lleno?"No se pudo escribir el video comprimido y se frenó la cola. Guarda los videos listos, cierra la app, ábrela y vuelve a agregar los que faltan.":unread(e)?NOREAD:e.at!=null&&e.name==="EncodingError"?"El decodificador del celular se trabó dos veces, cerca del minuto "+Math.floor(e.at/60)+":"+String(Math.floor(e.at%60)).padStart(2,"0")+". El video está dañado en esa parte y no se vuelve a procesar.":/reclaim/i.test(e.message)?"El celular detuvo el compresor por inactividad o segundo plano.":e.name==="QuotaExceededError"?"Falta espacio libre.":"No se pudo comprimir.";
+      v.q(".st").textContent=stopped?"Cancelado.":e.message==="espacio"?why:why+" Detalle: "+e.name+": "+e.message+". Al "+(v.pct||0)+" %. Video: "+(v.info||mb(v.file.size))+". Almacenamiento de la app: "+mb(u.usage)+" de "+mb(u.quota)+hid;
     }
     localStorage.removeItem("job");v.q("progress").hidden=true;v.q(".del").disabled=false;
+    total();if(lleno) break;
   }
-  busy=false;current=null;refresh();queue.forEach(v=>{if(v.url) v.q("video").src=v.url});clearTimeout(idle);dim(false);lock?.release();lock=null;if(!stopped) beep(!failed);$("dimp").textContent=$("msg").textContent=stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
+  busy=false;current=null;refresh();queue.forEach(v=>{if(v.url) v.q("video").src=v.url});clearTimeout(idle);dim(false);lock?.release();lock=null;if(!stopped) beep(!failed);$("dimp").textContent=$("msg").textContent=lleno?"Se frenó la cola: no se pudo escribir el archivo.":stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
 };
 $("stop").onclick=()=>{stopped=true;current?.cancel();unwait?.()};
 $("all").onclick=()=>queue.filter(v=>v.blob).forEach(save);
@@ -492,7 +516,7 @@ $("files").onclick=async e=>{
   e.preventDefault();
   try{
     const hs=await showOpenFilePicker({multiple:true,startIn:"videos",types:[{description:"Videos",accept:{"video/*":[".mp4",".m4v",".mov",".mkv",".webm",".3gp"]}}]});
-    for(const h of hs) add(await h.getFile());
+    for(const h of hs){const f=await h.getFile();f.handle=h;add(f)}
   }catch(x){if(x.name!=="AbortError"){plain=true;$("msg").textContent="No se pudo abrir Archivos. Toca «Elegir videos» otra vez."}}
 };
 $("files").onchange=e=>{for(const f of e.target.files) add(f)};
