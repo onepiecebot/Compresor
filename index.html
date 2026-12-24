@@ -35,6 +35,8 @@ input[type=checkbox]{accent-color:var(--ac)}
 .row span{color:var(--mute)}
 .nm{flex:1;min-width:0}
 .nm input{width:100%;box-sizing:border-box;font:inherit}
+article canvas{display:block;max-width:100%;max-height:300px;margin:8px auto 0}
+article canvas[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -108,6 +110,7 @@ function sizes(v,w,h){
   const p=Math.min(w,h), sel=v.q(".res"), old=+sel.value;
   sel.innerHTML=[p,...[2160,1440,1080,720,480,360,240].filter(x=>x<p)].map(x=>`<option value="${x}">${x}p${x===p?" (igual al original)":""}</option>`).join("");
   sel.value=old&&old<=p?old:p;
+  v.q(".padl").hidden=isStd(w,h);
   v.q(".or").textContent="Original: "+p+"p ("+w+"×"+h+")";
 }
 // Copia local apenas se elige: se comprime desde la copia y no desde el archivo del celular
@@ -144,36 +147,88 @@ async function prepare(v){
   refresh();
 }
 let chain=Promise.resolve();
-// Decodifica video y audio enteros antes de comprimir, para encontrar partes dañadas
+const even=n=>2*Math.round(n/2);
+const STD=[[426,240],[640,360],[854,480],[1280,720],[1920,1080],[2560,1440],[3840,2160]];
+const isStd=(a,b)=>STD.some(([l,s])=>Math.max(a,b)===l&&Math.min(a,b)===s);
+// Resultado de giro, espejo, encuadre y bandas. size = lado corto pedido
+function geo(v,w,h,size){
+  const rot=v.rot||0, mirror=v.q(".mir").checked, [rw,rh]=rot%180?[h,w]:[w,h];
+  const a=+v.q(".frame").value, cw=a&&rw/rh>a?rh*a:rw, ch=a&&rw/rh<a?rw/a:rh, pos=v.q(".pos").value/100-.5;
+  const k=Math.min(1,size/Math.min(cw,ch)), dw=even(cw*k), dh=even(ch*k);
+  let W=dw,H=dh;
+  if(v.q(".pad").checked){
+    const f=STD.find(([l,s])=>s>=Math.min(dw,dh)&&l>=Math.max(dw,dh));
+    if(f) [W,H]=dw>=dh?f:[f[1],f[0]];
+  }
+  return {W,H,dw,dh,k,w,h,rot,mirror,ox:pos*(rw-cw),oy:pos*(rh-ch),edited:!!(rot||mirror||a||W!==dw||H!==dh)};
+}
+function paint(c,g,img){
+  c.fillStyle="#000";c.fillRect(0,0,g.W,g.H);c.save();
+  c.beginPath();c.rect((g.W-g.dw)/2,(g.H-g.dh)/2,g.dw,g.dh);c.clip();
+  c.translate(g.W/2-g.ox*g.k,g.H/2-g.oy*g.k);
+  if(g.mirror) c.scale(-1,1);
+  c.rotate(g.rot*Math.PI/180);
+  img(-g.w*g.k/2,-g.h*g.k/2,g.w*g.k,g.h*g.k);
+  c.restore();
+}
+function preview(v){
+  const vid=v.q("video"), cv=v.q("canvas"), w=vid.videoWidth, h=vid.videoHeight;
+  if(!w) return;
+  const g=geo(v,w,h,Math.min(w,h)), c=cv.getContext("2d");
+  v.q(".padl").hidden=isStd(g.dw,g.dh);
+  v.q(".posl").hidden=!+v.q(".frame").value;
+  cv.hidden=!g.edited;cv.width=g.W;cv.height=g.H;
+  paint(c,g,(x,y,dw,dh)=>c.drawImage(vid,x,y,dw,dh));
+}
+// Cada cuadro H.264/H.265 es una serie de [largo][datos]: si está roto, las cuentas no cierran
+function intact(d,n){
+  let i=0;
+  while(i+n<=d.length){
+    let l=0;for(let k=0;k<n;k++) l=l*256+d[i+k];
+    if(!l) break;
+    if(i+n+l>d.length||d[i+n]&128) return false;
+    i+=n+l;
+  }
+  return i>0&&d.subarray(i).every(x=>!x);
+}
+// Revisión rápida: recorre los datos sin reproducir todo y prueba solo los cuadros clave
 async function check(v){
-  let t=0, last=-1;
+  let t=0, why="", bad=null;
+  v.q(".st").textContent="Revisando el video…";
   try{
     const input=new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS});
-    const video=await input.getPrimaryVideoTrack();
+    const video=await input.getPrimaryVideoTrack(), audio=await input.getPrimaryAudioTrack();
     if(!video) throw Error("sin video");
-    const dur=await input.computeDuration()||1;
-    for(const [track,Sink] of [[video,M.VideoSampleSink],[await input.getPrimaryAudioTrack(),M.AudioSampleSink]]){
-      if(!track||!await track.canDecode()) continue;
-      t=0;
-      // Si falla, se prueba otra vez desde ese punto para descartar una falla momentánea
-      for(let tries=0;;){
-        try{
-          for await(const x of new Sink(track).samples(t)){
-            t=x.timestamp;x.close();
-            if(!queue.includes(v)) return;
-            const p=Math.min(99,Math.round(t/dur*100));
-            if(track===video&&p!==last){last=p;v.q(".st").textContent="Revisando que no esté dañado… "+p+" %"}
-          }
-          break;
-        }catch(e){if(++tries>1) throw e}
+    if(audio){
+      let end=null;
+      for await(const p of new M.EncodedPacketSink(audio).packets()){
+        if(end!==null&&p.timestamp-end>2){t=end;why=" (el sonido se corta)";throw Error("corte")}
+        end=p.timestamp+p.duration;
       }
+    }
+    if(await video.canDecode()){
+      const cfg=await video.getDecoderConfig(), x=cfg.description;
+      const d=x&&new Uint8Array(x.buffer||x,x.byteOffset||0,x.byteLength);
+      const n=!d?0:video.codec==="avc"?(d[4]&3)+1:video.codec==="hevc"?(d[21]&3)+1:0;
+      const dec=new VideoDecoder({output:f=>f.close(),error:e=>bad=e});
+      dec.configure(cfg);
+      for await(const p of new M.EncodedPacketSink(video).packets()){
+        if(!queue.includes(v)) break;
+        t=p.timestamp;
+        if(n&&!intact(p.data,n)) throw Error("datos dañados");
+        if(p.type!=="key") continue;
+        if(bad) throw bad;
+        dec.decode(p.toEncodedVideoChunk());
+        if(dec.decodeQueueSize>3) await new Promise(ok=>{dec.ondequeue=ok;setTimeout(ok,200)});
+      }
+      await dec.flush();dec.close();
+      if(bad) throw bad;
     }
     v.q(".st").textContent="";
   }catch(e){
-    // Lectura cortada o app en segundo plano: no significa que el video esté roto
     if(unread(e)||/reclaim/i.test(e.message)||e.name==="QuotaExceededError"||document.hidden){v.q(".st").textContent="No pude terminar de revisarlo.";return}
     v.bad=true;
-    v.q(".st").textContent="⚠️ Video dañado"+(t?" cerca del minuto "+Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0"):"")+". No se va a comprimir. Quítalo y vuelve a agregarlo cuando esté arreglado.";
+    v.q(".st").textContent="⚠️ Video dañado"+(t?" cerca del minuto "+Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0"):"")+why+". No se va a comprimir. Quítalo y vuelve a agregarlo cuando esté arreglado.";
     v.q(".st").closest("article").style.borderColor="#e05a5a";
   }
 }
@@ -187,6 +242,7 @@ function reset(v){
 function add(file){
   const el=document.createElement("article");
   el.innerHTML=`<strong></strong><video controls playsinline preload="metadata"></video>
+  <canvas hidden></canvas>
   <div class="row"><label class="nm">Cambiar nombre <input type="text" class="name"></label><span>.mp4</span></div>
   <div class="row"><label>Tamaño de salida <select class="res"><option value="0">Original</option></select></label><span class="or"></span></div>
   <div class="row"><label>Peso máximo (MB) <input type="number" class="max" min="1" step="any" placeholder="sin límite"></label><span class="om"></span></div>
@@ -195,6 +251,9 @@ function add(file){
   <p class="t">Posición: 0.000 s</p>
   <div class="row"><button class="sa">Marcar inicio aquí</button><label>Inicio (s) <input type="number" class="a" min="0" step="any" value="0"></label></div>
   <div class="row"><button class="sb">Marcar fin aquí</button><label>Fin (s) <input type="number" class="b" min="0" step="any"></label></div>
+  <div class="row"><button class="girar">Girar ↻</button><label><input type="checkbox" class="mir"> Espejo</label><label><input type="checkbox" class="mute"> Sin sonido</label></div>
+  <div class="row"><label>Encuadre <select class="frame"><option value="0">Original</option><option value="0.5625">Vertical 9:16</option><option value="1">Cuadrado 1:1</option><option value="1.77778">Horizontal 16:9</option></select></label><label class="posl" hidden>Mover <input type="range" class="pos" min="0" max="100" value="50"></label></div>
+  <div class="row"><label class="padl" hidden><input type="checkbox" class="pad"> Rellenar con bandas negras a tamaño estándar</label></div>
   <div class="row"><button class="pv">Ver recorte</button></div></details>
   <div class="row"><button class="del">Quitar</button></div>
   <progress max="1" value="0" hidden></progress><p class="st"></p>
@@ -215,6 +274,11 @@ function add(file){
   q(".sb").onclick=()=>{q(".b").value=Math.min((frame()+1)/v.fps,vid.duration).toFixed(3);reset(v)};
   q(".a").oninput=q(".b").oninput=q(".max").oninput=q(".res").onchange=()=>reset(v);
   q(".max").onchange=e=>{const o=(file.size/1048576).toFixed(1);if(+e.target.value>+o) e.target.value=o};
+  const edit=()=>{reset(v);if(vid.readyState<2) vid.currentTime=vid.currentTime||.1;preview(v)};
+  q(".girar").onclick=()=>{v.rot=((v.rot||0)+90)%360;edit()};
+  q(".mir").onchange=q(".frame").onchange=q(".pos").oninput=q(".pad").onchange=edit;
+  q(".mute").onchange=()=>reset(v);
+  for(const n of ["seeked","loadeddata","timeupdate"]) vid.addEventListener(n,()=>preview(v));
   q(".pv").onclick=()=>{
     const end=+q(".b").value||vid.duration;
     vid.currentTime=+q(".a").value||0;
@@ -268,11 +332,12 @@ async function compress(v){
   if(secs<=0) throw Error("el fin debe ser posterior al inicio");
   const fps=(await track.computePacketStats(120)).averagePacketRate||30;
   outFps=Math.min(Math.round(fps),30);
-  const source=v.file.size*8/dur, sound=source<800000?96000:128000, max=+v.q(".max").value;
+  const source=v.file.size*8/dur, quiet=v.q(".mute").checked, sound=quiet?0:source<800000?96000:128000, max=+v.q(".max").value;
   const clean=$("clean").checked, w=track.displayWidth, h=track.displayHeight;
   // Nunca más grande que el original
   const height=Math.min(+v.q(".res").value||Infinity,w,h), preset=4e6*(height/1080)**1.75*(height<Math.min(w,h)?1:1.5);
   if(height===Math.min(w,h)) outFps=Math.round(fps);
+  const g=geo(v,w,h,height), edited=g.edited||quiet||secs<dur-.5;
   const limit=Math.min(source*0.85,max>0?max*1048576*8*0.95/secs:Infinity);
   const rate=Math.max(Math.min(preset,limit*0.75-sound),100000);
   v.info=w+"×"+h+", "+track.codec+", "+Math.round(fps)+" fps, "+mb(v.file.size)+", "+Math.round(dur)+" s";
@@ -281,19 +346,24 @@ async function compress(v){
 
   async function convert(trim,size,bitrate,full){
     const video={bitrate:Math.round(bitrate),codec:"avc",forceTranscode:true,...(fps>31&&size<Math.min(w,h)&&{frameRate:30})};
-    if(Math.min(w,h)>size) video[w>h?"height":"width"]=size;
+    let ran=false;
+    if(g.edited){
+      const cv=new OffscreenCanvas(g.W,g.H), c2=cv.getContext("2d");
+      Object.assign(video,{allowRotationMetadata:false,allowTransformationMetadata:false,processedWidth:g.W,processedHeight:g.H,process:x=>{ran=true;paint(c2,g,(a,b,dw,dh)=>x.draw(c2,a,b,dw,dh));return cv}});
+    } else if(Math.min(w,h)>size) video[w>h?"height":"width"]=size;
     let handle;
     if(full&&tmp){v.tmp=Date.now()+".mp4";handle=await tmp.getFileHandle(v.tmp,{create:true})}
     const target=handle?new M.StreamTarget(await handle.createWritable(),{chunked:true}):new M.BufferTarget();
     const output=new M.Output({format:new M.Mp4OutputFormat(handle?{fastStart:false}:{}),target});
-    const c=await M.Conversion.init({input,output,video,audio:{bitrate:sound},trim,...(clean&&{tags:{}})});
+    const c=await M.Conversion.init({input,output,video,audio:quiet?{discard:true}:{bitrate:sound},trim,...(clean&&{tags:{}})});
     if(!c.isValid||c.discardedTracks.some(d=>d.track.type==="video")) throw Error("este navegador no puede convertir ese formato ("+c.discardedTracks.map(d=>d.reason).join()+")");
     current=c;
     if(stopped) throw Error("cancelado");
     if(full){c.onProgress=p=>progress(v,p);t0=Date.now();shown=0}
     await c.execute();
     if(stopped) throw Error("cancelado");
-    return {blob:handle?await handle.getFile():new Blob([target.buffer],{type:"video/mp4"}),mute:c.discardedTracks.some(d=>d.track.type==="audio")};
+    if(g.edited&&!ran) throw Error("el motor de video no pudo aplicar el giro o encuadre");
+    return {blob:handle?await handle.getFile():new Blob([target.buffer],{type:"video/mp4"}),mute:!quiet&&c.discardedTracks.some(d=>d.track.type==="audio")};
   }
 
   // Prueba de unos segundos para elegir ajustes que de verdad reduzcan
@@ -308,6 +378,7 @@ async function compress(v){
     catch(e){if(!cbr||stopped) throw e;cbr=false;i--;continue}
     if(out.blob.size*8/test<limit) pick=[size,rate*f];
   }
+  if(!pick&&edited) pick=[height,rate];
   if(!pick) throw Error("la prueba muestra que este celular no logra reducirlo lo suficiente. Elige un tamaño de salida más chico");
   if(secs>test){
     v.est="Peso estimado: "+mb(out.blob.size*secs/test)+" en "+pick[0]+"p. ";
@@ -325,7 +396,7 @@ async function compress(v){
     }
   }
   v.blob=out.blob;
-  return {heavy:v.blob.size>=v.file.size*secs/dur,mute:out.mute,size:pick[0],want:height,orig:Math.min(w,h)};
+  return {heavy:!edited&&v.blob.size>=v.file.size*secs/dur,dims:g.edited?" ("+g.W+"×"+g.H+")":"",mute:out.mute,size:pick[0],want:height,orig:Math.min(w,h)};
 }
 let t0=0, shown=0, batch=[];
 const len=v=>{const d=v.q("video").duration||0;return Math.max(Math.min(+v.q(".b").value||d,d)-(+v.q(".a").value||0),0.1)};
@@ -373,9 +444,9 @@ $("go").onclick=async()=>{
     try{
       const r=await compress(v);
       v.done=true;
-      let note="Original: "+r.orig+"p, "+mb(v.file.size)+" → Salida: "+r.size+"p, "+mb(v.blob.size);
+      let note="Original: "+r.orig+"p, "+mb(v.file.size)+" → Salida: "+r.size+"p"+r.dims+", "+mb(v.blob.size);
       if(r.size<r.want) note+=". A "+r.want+"p no se reducía lo suficiente";
-      if(!r.heavy) note+=" ("+Math.round((1-v.blob.size/v.file.size)*100)+" % menos)";
+      if(v.blob.size<v.file.size) note+=" ("+Math.round((1-v.blob.size/v.file.size)*100)+" % menos)";
       if(r.mute) note+=". Aviso: no se pudo convertir el audio";
       if(r.heavy) note+=". No se redujo: conviene quedarte con el original";
       else if(folder){
@@ -385,8 +456,8 @@ $("go").onclick=async()=>{
       v.q(".st").textContent=note;
       v.q(".save").hidden=!v.blob;
     }catch(e){
-      failed=true;drop(v);v.blob=null;
-      const why=unread(e)?NOREAD:e.at!=null&&e.name==="EncodingError"?"El decodificador del celular se trabó dos veces, cerca del minuto "+Math.floor(e.at/60)+":"+String(Math.floor(e.at%60)).padStart(2,"0")+". Puede que el video esté dañado en esa parte: prueba recortarla.":/reclaim/i.test(e.message)?"El celular detuvo el compresor por inactividad o segundo plano.":e.name==="QuotaExceededError"?"Falta espacio libre.":"No se pudo comprimir.";
+      failed=true;if(e.at!=null&&e.name==="EncodingError") v.bad=true;drop(v);v.blob=null;
+      const why=unread(e)?NOREAD:e.at!=null&&e.name==="EncodingError"?"El decodificador del celular se trabó dos veces, cerca del minuto "+Math.floor(e.at/60)+":"+String(Math.floor(e.at%60)).padStart(2,"0")+". El video está dañado en esa parte y no se vuelve a procesar.":/reclaim/i.test(e.message)?"El celular detuvo el compresor por inactividad o segundo plano.":e.name==="QuotaExceededError"?"Falta espacio libre.":"No se pudo comprimir.";
       v.q(".st").textContent=stopped?"Cancelado.":why+" Detalle: "+e.name+": "+e.message+". Al "+(v.pct||0)+" %. Video: "+(v.info||mb(v.file.size));
     }
     localStorage.removeItem("job");v.q("progress").hidden=true;v.q(".del").disabled=false;
