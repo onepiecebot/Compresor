@@ -56,11 +56,11 @@ input[type=checkbox]{accent-color:var(--ac)}
 <div id="dim" hidden><p id="dimp"></p><p>Toca para volver</p></div>
 <script type="module">
 const $=id=>document.getElementById(id), queue=[], mb=n=>(n/1048576).toFixed(1)+" MB";
-let M, tmp=null, folder=null, lock=null, busy=false, current=null, stopped=false, installEvent;
+let M, tmp=null, folder=null, lock=null, busy=false, current=null, stopped=false, checking=false, unwait, installEvent;
 
 async function awake(){
-  if(!busy||(lock&&!lock.released)) return;
-  try{const l=await navigator.wakeLock.request("screen");lock?.release();lock=l;if(!busy) l.release();$("wl").textContent="La pantalla queda encendida solo mientras comprime."}
+  if(!(busy||checking)||(lock&&!lock.released)) return;
+  try{const l=await navigator.wakeLock.request("screen");lock?.release();lock=l;if(!(busy||checking)) l.release();$("wl").textContent="La pantalla queda encendida solo mientras revisa o comprime."}
   catch{$("wl").textContent="No pude mantener la pantalla encendida. Desactiva el ahorro de batería y toca la pantalla."}
 }
 awake();
@@ -107,7 +107,7 @@ async function chunk(f,a){
 function sizes(v,w,h){
   const p=Math.min(w,h), sel=v.q(".res"), old=+sel.value;
   sel.innerHTML=[p,...[2160,1440,1080,720,480,360,240].filter(x=>x<p)].map(x=>`<option value="${x}">${x}p${x===p?" (igual al original)":""}</option>`).join("");
-  sel.value=old&&old<=p?old:p>720?720:p;
+  sel.value=old&&old<=p?old:p;
   v.q(".or").textContent="Original: "+p+"p ("+w+"×"+h+")";
 }
 // Copia local apenas se elige: se comprime desde la copia y no desde el archivo del celular
@@ -115,7 +115,7 @@ async function prepare(v){
   if(!queue.includes(v)) return;
   const f=v.file;
   v.q(".st").textContent="Preparando video…";
-  v.src=f;v.failed=null;
+  v.src=f;v.failed=null;v.bad=false;
   try{
     const e=await navigator.storage.estimate();
     if(tmp&&e.quota-e.usage>f.size*3){
@@ -137,9 +137,47 @@ async function prepare(v){
   if(v.url) URL.revokeObjectURL(v.url);
   v.url=URL.createObjectURL(v.src.slice(0,v.src.size,f.type));
   if(!busy) v.q("video").src=v.url;
+  if(!(v.failed&&unread(v.failed))){
+    checking=true;awake();await check(v);checking=false;
+    if(!busy){lock?.release();lock=null}
+  }
+  refresh();
 }
 let chain=Promise.resolve();
-const refresh=()=>{$("go").disabled=busy||!M||!queue.some(v=>!v.done);$("stop").hidden=!busy;$("all").hidden=busy||queue.filter(v=>v.blob).length<2};
+// Decodifica video y audio enteros antes de comprimir, para encontrar partes dañadas
+async function check(v){
+  let t=0, last=-1;
+  try{
+    const input=new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS});
+    const video=await input.getPrimaryVideoTrack();
+    if(!video) throw Error("sin video");
+    const dur=await input.computeDuration()||1;
+    for(const [track,Sink] of [[video,M.VideoSampleSink],[await input.getPrimaryAudioTrack(),M.AudioSampleSink]]){
+      if(!track||!await track.canDecode()) continue;
+      t=0;
+      // Si falla, se prueba otra vez desde ese punto para descartar una falla momentánea
+      for(let tries=0;;){
+        try{
+          for await(const x of new Sink(track).samples(t)){
+            t=x.timestamp;x.close();
+            if(!queue.includes(v)) return;
+            const p=Math.min(99,Math.round(t/dur*100));
+            if(track===video&&p!==last){last=p;v.q(".st").textContent="Revisando que no esté dañado… "+p+" %"}
+          }
+          break;
+        }catch(e){if(++tries>1) throw e}
+      }
+    }
+    v.q(".st").textContent="";
+  }catch(e){
+    // Lectura cortada o app en segundo plano: no significa que el video esté roto
+    if(unread(e)||/reclaim/i.test(e.message)||e.name==="QuotaExceededError"||document.hidden){v.q(".st").textContent="No pude terminar de revisarlo.";return}
+    v.bad=true;
+    v.q(".st").textContent="⚠️ Video dañado"+(t?" cerca del minuto "+Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0"):"")+". No se va a comprimir. Quítalo y vuelve a agregarlo cuando esté arreglado.";
+    v.q(".st").closest("article").style.borderColor="#e05a5a";
+  }
+}
+const refresh=()=>{$("go").disabled=busy||!M||!queue.some(v=>!v.done&&!v.bad);$("stop").hidden=!busy;$("all").hidden=busy||queue.filter(v=>v.blob).length<2};
 function reset(v){
   if(!v.done||busy) return;
   v.done=false;v.blob=null;drop(v);v.q(".save").hidden=true;
@@ -211,10 +249,17 @@ if(window.VideoEncoder){
   const configure=VideoEncoder.prototype.configure;
   VideoEncoder.prototype.configure=function(c){return configure.call(this,{...c,framerate:outFps,...(cbr&&{bitrateMode:"constant"})})};
 }
+// Permite pedir el decodificador por software en un reintento
+let soft=false;
+if(window.VideoDecoder){
+  const conf=VideoDecoder.prototype.configure;
+  VideoDecoder.prototype.configure=function(c){return conf.call(this,soft?{...c,hardwareAcceleration:"prefer-software"}:c)};
+}
 async function compress(v){
   cbr=true;
   await v.ready;
   if(v.failed) await prepare(v);
+  if(v.bad) throw Error("el video está dañado");
   const input=new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS});
   const track=await input.getPrimaryVideoTrack();
   if(!track) throw Error("no se encontró video en el archivo");
@@ -226,7 +271,8 @@ async function compress(v){
   const source=v.file.size*8/dur, sound=source<800000?96000:128000, max=+v.q(".max").value;
   const clean=$("clean").checked, w=track.displayWidth, h=track.displayHeight;
   // Nunca más grande que el original
-  const height=Math.min(+v.q(".res").value||Infinity,w,h), preset=4e6*(height/1080)**1.75;
+  const height=Math.min(+v.q(".res").value||Infinity,w,h), preset=4e6*(height/1080)**1.75*(height<Math.min(w,h)?1:1.5);
+  if(height===Math.min(w,h)) outFps=Math.round(fps);
   const limit=Math.min(source*0.85,max>0?max*1048576*8*0.95/secs:Infinity);
   const rate=Math.max(Math.min(preset,limit*0.75-sound),100000);
   v.info=w+"×"+h+", "+track.codec+", "+Math.round(fps)+" fps, "+mb(v.file.size)+", "+Math.round(dur)+" s";
@@ -234,7 +280,7 @@ async function compress(v){
   localStorage.setItem("job",v.file.name+", "+v.info+", al 0 %");
 
   async function convert(trim,size,bitrate,full){
-    const video={bitrate:Math.round(bitrate),codec:"avc",forceTranscode:true,...(fps>31&&{frameRate:30})};
+    const video={bitrate:Math.round(bitrate),codec:"avc",forceTranscode:true,...(fps>31&&size<Math.min(w,h)&&{frameRate:30})};
     if(Math.min(w,h)>size) video[w>h?"height":"width"]=size;
     let handle;
     if(full&&tmp){v.tmp=Date.now()+".mp4";handle=await tmp.getFileHandle(v.tmp,{create:true})}
@@ -252,7 +298,8 @@ async function compress(v){
 
   // Prueba de unos segundos para elegir ajustes que de verdad reduzcan
   const test=Math.min(6,secs), from=start+(secs-test)/2;
-  const tries=[[height,1],[height,0.5],[480,0.6],[360,0.6]].filter(([x],i)=>i<2||x<height);
+  // Nunca se baja la resolución elegida: solo se ajusta el peso
+  const tries=[[height,1],[height,0.5],[height,0.3]];
   let pick, out;
   for(let i=0;i<tries.length&&!pick;i++){
     const [size,f]=tries[i];
@@ -261,11 +308,21 @@ async function compress(v){
     catch(e){if(!cbr||stopped) throw e;cbr=false;i--;continue}
     if(out.blob.size*8/test<limit) pick=[size,rate*f];
   }
-  if(!pick) throw Error("la prueba muestra que este celular no logra reducirlo lo suficiente");
+  if(!pick) throw Error("la prueba muestra que este celular no logra reducirlo lo suficiente. Elige un tamaño de salida más chico");
   if(secs>test){
     v.est="Peso estimado: "+mb(out.blob.size*secs/test)+" en "+pick[0]+"p. ";
     v.q(".st").textContent="Comprimiendo. "+v.est;
-    out=await convert({start,end},pick[0],pick[1],true);
+    try{out=await convert({start,end},pick[0],pick[1],true)}
+    catch(e){
+      if(stopped||e.name!=="EncodingError") throw e;
+      v.q(".st").textContent="El decodificador se trabó, reintentando desde el principio…";
+      current?.cancel()?.catch(()=>{});drop(v);
+      await new Promise(ok=>setTimeout(ok,3000));
+      try{soft=(await VideoDecoder.isConfigSupported({...await track.getDecoderConfig(),hardwareAcceleration:"prefer-software"})).supported}catch{}
+      try{out=await convert({start,end},pick[0],pick[1],true)}
+      catch(x){x.at=start+(v.pct||0)/100*secs;throw x}
+      finally{soft=false}
+    }
   }
   v.blob=out.blob;
   return {heavy:v.blob.size>=v.file.size*secs/dur,mute:out.mute,size:pick[0],want:height,orig:Math.min(w,h)};
@@ -308,10 +365,10 @@ $("go").onclick=async()=>{
   ac??=new AudioContext();ac.resume();
   let failed=false;
   if(folder&&await folder.requestPermission({mode:"readwrite"}).catch(()=>"")!=="granted"){folder=null;label()}
-  busy=true;stopped=false;refresh();await chain;awake();rest();$("dimp").textContent="Comprimiendo…";batch=queue.filter(v=>!v.done);batch.forEach(v=>v.len=len(v));queue.forEach(v=>{const x=v.q("video");x.pause();x.removeAttribute("src");x.load()});
+  busy=true;stopped=false;refresh();awake();await Promise.race([chain,new Promise(ok=>unwait=ok)]);awake();rest();$("dimp").textContent="Comprimiendo…";batch=queue.filter(v=>!v.done&&!v.bad);batch.forEach(v=>v.len=len(v));queue.forEach(v=>{const x=v.q("video");x.pause();x.removeAttribute("src");x.load()});
   for(const v of [...queue]){
     if(stopped) break;
-    if(v.done||!queue.includes(v)) continue;
+    if(v.done||v.bad||!queue.includes(v)) continue;
     v.q("progress").hidden=false;v.q(".del").disabled=true;v.q(".st").textContent="Comprimiendo…";
     try{
       const r=await compress(v);
@@ -329,14 +386,14 @@ $("go").onclick=async()=>{
       v.q(".save").hidden=!v.blob;
     }catch(e){
       failed=true;drop(v);v.blob=null;
-      const why=unread(e)?NOREAD:/reclaim/i.test(e.message)?"El celular detuvo el compresor por inactividad o segundo plano.":e.name==="QuotaExceededError"?"Falta espacio libre.":"No se pudo comprimir.";
+      const why=unread(e)?NOREAD:e.at!=null&&e.name==="EncodingError"?"El decodificador del celular se trabó dos veces, cerca del minuto "+Math.floor(e.at/60)+":"+String(Math.floor(e.at%60)).padStart(2,"0")+". Puede que el video esté dañado en esa parte: prueba recortarla.":/reclaim/i.test(e.message)?"El celular detuvo el compresor por inactividad o segundo plano.":e.name==="QuotaExceededError"?"Falta espacio libre.":"No se pudo comprimir.";
       v.q(".st").textContent=stopped?"Cancelado.":why+" Detalle: "+e.name+": "+e.message+". Al "+(v.pct||0)+" %. Video: "+(v.info||mb(v.file.size));
     }
     localStorage.removeItem("job");v.q("progress").hidden=true;v.q(".del").disabled=false;
   }
   busy=false;current=null;refresh();queue.forEach(v=>{if(v.url) v.q("video").src=v.url});clearTimeout(idle);dim(false);lock?.release();lock=null;if(!stopped) beep(!failed);$("dimp").textContent=$("msg").textContent=stopped?"Cola cancelada.":"Cola terminada a las "+clock(0)+".";
 };
-$("stop").onclick=()=>{stopped=true;current?.cancel()};
+$("stop").onclick=()=>{stopped=true;current?.cancel();unwait?.()};
 $("all").onclick=()=>queue.filter(v=>v.blob).forEach(save);
 $("clean").onchange=()=>queue.forEach(reset);
 $("dir").onclick=async()=>{
