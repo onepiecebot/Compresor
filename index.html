@@ -51,6 +51,7 @@ article canvas[hidden]{display:none}
 <div class="row"><button id="dir" hidden>Elegir carpeta</button><span id="dirn"></span></div>
 <div class="row">
 <label><input type="checkbox" id="clean"> Borrar metadatos</label>
+<label><input type="checkbox" id="hevc"> H.265 (pesa menos)</label>
 <label><input type="checkbox" id="beep"> Sonido al terminar</label>
 </div>
 <div class="row"><button class="main" id="go" disabled>Comprimir cola</button><button id="stop" hidden>Cancelar</button><button id="all" hidden>Guardar todos</button></div>
@@ -106,7 +107,7 @@ function sizes(v,w,h){
   sel.innerHTML=[p,...[2160,1440,1080,720,480,360,240].filter(x=>x<p)].map(x=>`<option value="${x}">${x}p${x===p?" (igual al original)":""}</option>`).join("");
   sel.value=old&&old<=p?old:p;
   v.q(".padl").hidden=isStd(w,h);
-  v.q(".or").textContent="Original: "+p+"p ("+w+"×"+h+")";
+  v.q(".or").textContent="Original: "+p+"p ("+w+"×"+h+", "+v.codec+")";
 }
 // Copia local apenas se elige: se comprime desde la copia y no desde el archivo del celular
 // No se puede leer el espacio libre: se prueba escribiendo un temporal de ese tamaño y se borra
@@ -142,7 +143,7 @@ async function prepare(v){
   if(!v.bad&&v.q(".st").textContent==="Preparando video…") v.q(".st").textContent="";
   if(!v.bad) try{
     const t=await new M.Input({source:new M.BlobSource(v.src),formats:M.ALL_FORMATS}).getPrimaryVideoTrack();
-    sizes(v,t.displayWidth,t.displayHeight);
+    v.codec=t.codec;sizes(v,t.displayWidth,t.displayHeight);
     v.fps=(await t.computePacketStats(120)).averagePacketRate||30;
   }catch(e){v.failed=e}
   if(v.failed&&unread(v.failed)) v.q(".st").textContent=NOREAD+" Detalle: "+v.failed.name+": "+v.failed.message;
@@ -359,8 +360,10 @@ async function compress(v){
   const source=v.file.size*8/dur, quiet=v.q(".mute").checked, sound=quiet?0:source<800000?96000:128000, max=+v.q(".max").value;
   const clean=$("clean").checked, w=track.displayWidth, h=track.displayHeight;
   // Nunca más grande que el original
-  const height=Math.min(+v.q(".res").value||Infinity,w,h), preset=4e6*(height/1080)**1.75*(height<Math.min(w,h)?1:1.5);
+  const height=Math.min(+v.q(".res").value||Infinity,w,h), hevc=$("hevc").checked&&await M.canEncodeVideo("hevc",{width:w,height:h}).catch(()=>false);
   if(height===Math.min(w,h)) outFps=Math.round(fps);
+  // Objetivo según la imagen. Abajo se usa el menor entre esto y el 64 % del original
+  const preset=4e6*(height/1080)**1.75*Math.sqrt(Math.max(30,outFps)/30)*(hevc?0.65:1);
   const g=geo(v,w,h,height), edited=g.edited||quiet||secs<dur-.5;
   const limit=Math.min(source*0.85,max>0?max*1048576*8*0.95/secs:Infinity);
   const rate=Math.max(Math.min(preset,limit*0.75-sound),100000);
@@ -369,7 +372,7 @@ async function compress(v){
   localStorage.setItem("job",v.file.name+", "+v.info+", al 0 %");
 
   async function convert(trim,size,bitrate,full){
-    const video={bitrate:Math.round(bitrate),codec:"avc",forceTranscode:true,...(fps>31&&size<Math.min(w,h)&&{frameRate:30})};
+    const video={bitrate:Math.round(bitrate),codec:hevc?"hevc":"avc",forceTranscode:true,...(fps>31&&size<Math.min(w,h)&&{frameRate:30})};
     let ran=false;
     if(g.edited){
       const cv=new OffscreenCanvas(g.W,g.H), c2=cv.getContext("2d");
@@ -424,7 +427,7 @@ async function compress(v){
     }
   }
   v.blob=out.blob;
-  return {heavy:!edited&&v.blob.size>=v.file.size*secs/dur,dims:g.edited?" ("+g.W+"×"+g.H+")":"",mute:out.mute,size:pick[0],want:height,orig:Math.min(w,h)};
+  return {codec:hevc?"H.265":"H.264",heavy:!edited&&v.blob.size>=v.file.size*secs/dur,dims:g.edited?" ("+g.W+"×"+g.H+")":"",mute:out.mute,size:pick[0],want:height,orig:Math.min(w,h)};
 }
 let t0=0, shown=0, batch=[];
 const len=v=>{const d=v.q("video").duration||0;return Math.max(Math.min(+v.q(".b").value||d,d)-(+v.q(".a").value||0),0.1)};
@@ -473,7 +476,7 @@ $("go").onclick=async()=>{
     try{
       const r=await compress(v);
       v.done=true;
-      let note="Original: "+r.orig+"p, "+mb(v.file.size)+" → Salida: "+r.size+"p"+r.dims+", "+mb(v.blob.size);
+      let note="Original: "+r.orig+"p, "+mb(v.file.size)+" → Salida: "+r.size+"p"+r.dims+" "+r.codec+", "+mb(v.blob.size);
       if(r.size<r.want) note+=". A "+r.want+"p no se reducía lo suficiente";
       if(v.blob.size<v.file.size) note+=" ("+Math.round((1-v.blob.size/v.file.size)*100)+" % menos)";
       if(r.mute) note+=". Aviso: no se pudo convertir el audio";
@@ -499,6 +502,8 @@ $("go").onclick=async()=>{
 $("stop").onclick=()=>{stopped=true;current?.cancel();unwait?.()};
 $("all").onclick=()=>queue.filter(v=>v.blob).forEach(save);
 $("clean").onchange=()=>queue.forEach(reset);
+$("hevc").checked=localStorage.getItem("hevc")!=="0";
+$("hevc").onchange=e=>{localStorage.setItem("hevc",e.target.checked?"1":"0");queue.forEach(reset)};
 $("dir").onclick=async()=>{
   try{
     const base=await showDirectoryPicker({mode:"readwrite",startIn:"videos"});
