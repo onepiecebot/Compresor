@@ -52,6 +52,7 @@ article canvas[hidden]{display:none}
 <div class="row">
 <label><input type="checkbox" id="clean"> Borrar metadatos</label>
 <label><input type="checkbox" id="hevc"> H.265 (pesa menos)</label>
+<label><input type="checkbox" id="fuerte"> Más liviano (puede verse algo peor)</label>
 <label><input type="checkbox" id="beep"> Sonido al terminar</label>
 </div>
 <div class="row"><button class="main" id="go" disabled>Comprimir cola</button><button id="stop" hidden>Cancelar</button><button id="all" hidden>Guardar todos</button></div>
@@ -366,7 +367,7 @@ async function compress(v){
   const preset=4e6*(height/1080)**1.75*Math.sqrt(Math.max(30,outFps)/30)*(hevc?0.65:1);
   const g=geo(v,w,h,height), edited=g.edited||quiet||secs<dur-.5;
   const limit=Math.min(source*0.85,max>0?max*1048576*8*0.95/secs:Infinity);
-  const rate=Math.max(Math.min(preset,limit*0.75-sound),100000);
+  const rate=Math.max(Math.min(preset,limit*0.75-sound)*($("fuerte").checked?0.7:1),100000);
   v.info=w+"×"+h+", "+track.codec+", "+Math.round(fps)+" fps, "+mb(v.file.size)+", "+Math.round(dur)+" s";
   v.pct=0;v.est="";
   localStorage.setItem("job",v.file.name+", "+v.info+", al 0 %");
@@ -502,6 +503,8 @@ $("go").onclick=async()=>{
 $("stop").onclick=()=>{stopped=true;current?.cancel();unwait?.()};
 $("all").onclick=()=>queue.filter(v=>v.blob).forEach(save);
 $("clean").onchange=()=>queue.forEach(reset);
+$("fuerte").checked=localStorage.getItem("fuerte")==="1";
+$("fuerte").onchange=e=>{localStorage.setItem("fuerte",e.target.checked?"1":"");queue.forEach(reset)};
 $("hevc").checked=localStorage.getItem("hevc")!=="0";
 $("hevc").onchange=e=>{localStorage.setItem("hevc",e.target.checked?"1":"0");queue.forEach(reset)};
 $("dir").onclick=async()=>{
