@@ -1,0 +1,8 @@
+{
+  "name": "recorta-y-comprime",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
