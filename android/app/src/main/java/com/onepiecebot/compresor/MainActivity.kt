@@ -322,6 +322,7 @@ class MainActivity : Activity() {
             "archivo" -> info(uri!!)
             "datos" -> motor.datos(uri!!)
             "hevc" -> motor.hevc()
+            "x264" -> X264.hay
             "pares" -> motor.pares(uri!!, a.getJSONArray("ts"), a.getDouble("paso"), a.getInt("w"), a.getInt("h"))
             "cuadros" -> motor.cuadros(uri!!)
             "libre" -> motor.carpeta.usableSpace

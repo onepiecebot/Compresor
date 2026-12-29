@@ -141,23 +141,30 @@ class Motor(private val c: Context) {
             .setStartPositionMs((a.getDouble("start") * 1000).toLong())
             .setEndPositionMs((a.getDouble("end") * 1000).toLong())
             .build()
+        val calidad = a.optDouble("crf", 0.0).toFloat()
+        val turno = if (calidad > 0) X264.Turno() else null
         val item = EditedMediaItem.Builder(MediaItem.Builder().setUri(uri).setClippingConfiguration(clip).build())
             .setRemoveAudio(a.getBoolean("mute"))
-            .setEffects(Effects(emptyList(), listOf(reloj) + efectos(a, g)))
+            .setEffects(Effects(emptyList(), listOf(reloj) + efectos(a, g) + listOfNotNull(turno?.efecto)))
             .build()
         val composicion = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
             // Los videos HDR se pasan a color normal, para que se vean bien en cualquier app
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
-        val codificador = DefaultEncoderFactory.Builder(c)
+        val delCelular = DefaultEncoderFactory.Builder(c)
+            // Ajustes que Google probó en cada chip, como los cuadros B donde ahorran peso
+            .setEnableCodecDbLite(true)
             .setRequestedVideoEncoderSettings(
                 VideoEncoderSettings.Builder()
                     .setBitrate(a.getInt("rate"))
                     .setBitrateMode(modo(mime))
+                    // Media3 pone un cuadro completo por segundo, que ocupa mucho
+                    .setiFrameIntervalSeconds(5f)
                     .build(),
             )
             .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(maxOf(a.getInt("sound"), 32000)).build())
             .build()
+        val codificador = if (turno != null) X264.Fabrica(delCelular, turno, calidad, a.getInt("rate") / 1000) else delCelular
         val decodificador = DefaultDecoderFactory.Builder(c)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(if (a.optBoolean("soft")) MediaCodecSelector.PREFER_SOFTWARE else MediaCodecSelector.DEFAULT)
@@ -292,8 +299,9 @@ class Motor(private val c: Context) {
 
     /** Dos cuadros enteros de una muestra. */
     fun cuadros(uri: Uri) = leer(uri) { r ->
-        val n = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)!!.toInt()
-        val l = listOf(n / 2, n * 9 / 10).map { checkNotNull(r.getFrameAtIndex(it)) { "sin cuadro" } }
+        // Por hora y no por número: con cuadros B, el número sigue el orden en que se guardaron
+        val us = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong() * 1000
+        val l = listOf(us / 2, us * 9 / 10).map { checkNotNull(r.getFrameAtTime(it, MediaMetadataRetriever.OPTION_CLOSEST)) { "sin cuadro" } }
         guardar(l[0].width, l[0].height, l.map(::gris))
     }
 }

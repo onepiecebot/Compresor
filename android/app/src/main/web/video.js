@@ -8,6 +8,10 @@ const { pedir, Archivo } = window.nativo;
 let stopped = false;
 export const cargarMotor = async () => {};
 export const hayHevc = () => pedir("hevc");
+// Opción que solo existe acá: en el navegador x264 es demasiado lento
+export const propias = (await pedir("x264")) ? { compatx264: "Máxima compresión (H.264, más lento)" } : {};
+// Calidad fija de x264: más bajo se ve mejor y pesa más. FFShare usa 23
+const CRF = 25;
 export const empezar = () => (stopped = false);
 export const cancelado = () => stopped;
 export function cancelar() {
@@ -90,7 +94,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   const lado = Math.min(w, h), fps = Math.round(d.fps);
   const height = Math.min(s.res || Infinity, lado), outFps = height === lado ? fps : Math.min(fps, 30);
   const hevc = !compatible(s.opt) && (await hayHevc());
-  const mute = s.mute || !d.audio;
+  const mute = s.mute || !d.audio, x264 = s.opt in propias;
   const p = plan({ bytes: v.file.size, dur, secs, height, fps: outFps, hevc, opt: s.opt, mute, max: s.max });
   const g = geo(s, w, h, height), edited = g.edited || !!s.cover || s.mute || secs < dur - 0.5;
   const base = (v.file.size * secs) / dur;
@@ -125,7 +129,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
       "convertir",
       {
         soft, uri, start: a, end: b, hevc, mute, g, clean: s.clean,
-        rate: Math.round(rate), sound: p.sound,
+        rate: Math.round(rate), sound: p.sound, crf: x264 ? CRF : 0,
         fps: fps > 31 && height < lado ? 30 : 0,
         portada: full ? portada : "",
         nombre: full ? v.file.name : "",
@@ -180,8 +184,23 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
     const rate = Math.max(Math.min(comun(rates), techo), p.preset * 0.08);
     return { rate, bps: (rate + p.sound) * real };
   }
+  // x264 mantiene la calidad y el peso sale del video: acá solo se estima, con muestras de distintas partes.
+  // Tiene un tope, para no pasar nunca del 85 % del original ni del peso máximo. Los 2 segundos de más son
+  // los que x264 puede gastar por adelantado
+  const topeX = Math.max(((p.limit * 0.97 - p.sound) * secs) / (secs + 2), p.preset * 0.08);
+  async function estimar() {
+    const n = secs > 30 ? Math.min(3 + Math.floor(secs / 300), 8) : 1, len = Math.min(3, secs);
+    let bytes = 0;
+    for (let i = 0; i < n; i++) {
+      aviso("Calculando cuánto va a pesar…");
+      const a = start + ((i + 0.5) * secs) / n - len / 2, x = await convert(a, a + len, topeX);
+      borrarTmp(x.uri);
+      bytes += x.size;
+    }
+    return { rate: topeX, bps: Math.min((bytes * 8) / (n * len), topeX + p.sound) };
+  }
   // Si no se puede medir, sale como «Compatible»
-  const auto =
+  const auto = x264 ? !muestra && (await estimar()) :
     automatica(s.opt) &&
     (await medir().catch(e => {
       if (stopped || unread(e) || e.sonido) throw e;
@@ -191,7 +210,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
 
   if (muestra) {
     const len = Math.min(5, secs), mid = start + (secs - len) / 2;
-    const x = await convert(mid, mid + len, auto ? auto.rate : p.rate);
+    const x = await convert(mid, mid + len, auto ? auto.rate : x264 ? topeX : p.rate);
     return { blob: x, size: auto ? (auto.bps * secs) / 8 : (x.size * secs) / len, base, mid, len };
   }
 
@@ -212,7 +231,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
       throw claro("No entra en " + s.max + " MB: con la calidad más baja llegaría a unos " + mb((pruebas.at(-1).bps * secs) / 8) + ". Elige un tamaño de salida más chico, recorta el video o sube el peso máximo.");
     throw claro("La prueba muestra que este celular no logra reducirlo lo suficiente. Elige un tamaño de salida más chico.");
   }
-  const peso = (pick.bps * secs) / 8, lugar = peso * 1.1 * (directo() ? 1 : copias) + 50e6, hay = await libre();
+  const peso = (pick.bps * secs) / 8, lugar = peso * (x264 ? 1.5 : 1.1) * (directo() ? 1 : copias) + 50e6, hay = await libre();
   v.est = "Peso estimado: " + mb(peso) + " en " + height + "p. ";
   if (hay < lugar)
     throw claro(
