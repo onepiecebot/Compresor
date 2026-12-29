@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MB, fmt, minuto, alturas, geo, isStd, tramo, fraccion, partes, plan, elegir, intact, nombreSalida } from "../calc.js";
+import { MB, fmt, minuto, alturas, geo, isStd, tramo, fraccion, partes, plan, elegir, intact, nombreSalida, compatible } from "../calc.js";
 
 const AJ = { rot: 0, mirror: false, frame: 0, pos: 50, pad: false };
 const kbps = p => (p.rate + p.sound) / 1000;
@@ -83,6 +83,13 @@ test("sin peso máximo: apunta a la calidad de la resolución", () => {
   assert.equal(p.tope, Infinity);
   assert.ok(plan({ ...VIDEO, opt: "liviano" }).rate < p.rate);
   assert.ok(plan({ ...VIDEO, hevc: true }).rate < p.rate);
+});
+
+test("compatible más liviano baja el peso mucho más que compatible, aunque el original ya sea liviano", () => {
+  const corto = { ...VIDEO, bytes: 13.9 * MB, dur: 18, secs: 18 }, baja = opt => 1 - (kbps(plan({ ...corto, opt })) * 1000 * 18) / 8 / corto.bytes;
+  assert.ok(baja("compat") > 0.35 && baja("compat") < 0.4);
+  assert.ok(baja("compatmin") > 0.55);
+  assert.ok(compatible("compat") && compatible("compatmin") && !compatible("liviano"));
 });
 
 test("con peso máximo, imagen y sonido juntos entran", () => {

@@ -33,8 +33,13 @@ No funciona abriendo `index.html` con doble clic: necesita un servidor.
 - Si agregas un archivo a la app, súmalo a la lista `APP` de `sw.js`. Si no, falta sin internet.
 - Para actualizar Mediabunny, reemplaza el archivo de `lib/` y cambia la versión en su nombre, en `video.js` y en `sw.js`.
 
+## Calidades
+
+Si el celular lo permite, «Más liviano» y «Mejor calidad» salen en H.265. Telegram y otras apps lo convierten a H.264 al mandarlo como video, y ahí el peso sube. Las dos opciones «Compatible» ya salen en H.264, con los verticales girados de verdad y sin marca de rotación, para que Telegram las mande con su peso real en 1080p y 720p.
+
 ## Cómo elige el peso
 
 1. Calcula un bitrate según la resolución, sin pasar del 64 % del original ni del peso máximo elegido.
 2. Prueba con 6 segundos del medio del video. Si no reduce lo suficiente, repite con la mitad y con el 30 % del bitrate.
-3. Nunca baja la resolución elegida. Si no entra en el peso máximo, avisa antes de comprimir.
+3. Las opciones livianas usan solo una parte de ese bitrate: «Más liviano» el 70 % y «Compatible más liviano» el 60 %.
+4. Nunca baja la resolución elegida. Si no entra en el peso máximo, avisa antes de comprimir.

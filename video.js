@@ -1,5 +1,5 @@
 // Lectura, revisión y compresión de videos con Mediabunny (WebCodecs)
-import { geo, intact, plan, elegir, tramo, mb, MB } from "./calc.js";
+import { geo, intact, plan, elegir, tramo, compatible, mb, MB } from "./calc.js";
 import { freshTmp, nuevoTmp, borrarTmp, fits } from "./store.js";
 
 let M, current = null, stopped = false, cortar = null;
@@ -162,7 +162,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   // Nunca más grande que el original
   const height = Math.min(s.res || Infinity, lado);
   outFps = height === lado ? Math.round(fps) : Math.min(Math.round(fps), 30);
-  const hevc = s.opt !== "compat" && (await M.canEncodeVideo("hevc", { width: w, height: h }).catch(() => false));
+  const hevc = !compatible(s.opt) && (await M.canEncodeVideo("hevc", { width: w, height: h }).catch(() => false));
   const p = plan({ bytes: v.file.size, dur, secs, height, fps: outFps, hevc, opt: s.opt, mute: s.mute, max: s.max, audios: await audiosPosibles(input) });
   const g = geo(s, w, h, height), edited = g.edited || !!s.cover || s.mute || secs < dur - 0.5;
   // Lo que pesa en el original el tramo elegido
@@ -193,7 +193,12 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
           return cv;
         },
       });
-    } else if (lado > height) video[w > h ? "height" : "width"] = height;
+    } else {
+      // En H.264, los verticales de celular se guardan ya girados: con la marca de rotación, Telegram los recomprime.
+      // El motor solo gira los cuadros de verdad cuando hay un paso propio, aunque no cambie nada
+      if (!hevc && track.rotation) video.process = x => x;
+      if (lado > height) video[w > h ? "height" : "width"] = height;
+    }
 
     const tmp = full ? await nuevoTmp() : null;
     let target;

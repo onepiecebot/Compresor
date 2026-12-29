@@ -1,5 +1,5 @@
 // Pantalla y cola de videos. Los cálculos están en calc.js, el guardado en store.js y el motor en video.js
-import { mb, fmt, minuto, alturas, ALTURAS, isStd, geo, tramo, fraccion, partes, nombreSalida, porDefecto } from "./calc.js";
+import { mb, fmt, minuto, alturas, ALTURAS, isStd, geo, tramo, fraccion, partes, nombreSalida, porDefecto, compatible } from "./calc.js";
 import { leer, guardar, iniciarTmp, copiarA } from "./store.js";
 import * as motor from "./video.js";
 
@@ -10,9 +10,9 @@ let hevc = false;
 let folder = null, lock = null, installEvent;
 let busy = false, checking = false, activo = null, unwait, hid = "";
 
-const OPT = { liviano: "Más liviano", calidad: "Mejor calidad", compat: "Compatible (H.264)" };
-// Sin H.265 todo sale en H.264: la opción compatible no agrega nada
-const calidades = () => Object.keys(OPT).filter(k => k !== "compat" || hevc);
+const OPT = { liviano: "Más liviano", calidad: "Mejor calidad", compat: "Compatible (H.264)", compatmin: "Compatible más liviano (H.264)" };
+// Sin H.265 todo sale en H.264: las opciones compatibles no agregan nada
+const calidades = () => Object.keys(OPT).filter(k => !compatible(k) || hevc);
 const opciones = pares => pares.map(([k, t]) => `<option value="${k}">${t}</option>`).join("");
 
 // ---------- Pantalla encendida ----------
