@@ -247,14 +247,18 @@ class MainActivity : Activity() {
             "convertir" -> {
                 val nombre = a.getString("nombre")
                 val avisos = getSystemService(NotificationManager::class.java)
+                val final = if (a.optBoolean("directo")) reservar() else null
                 motor.convertir(
-                    uri!!, a,
+                    uri!!, a, final?.second,
                     { p ->
                         responder(id, "progreso", p)
                         if (nombre.isNotEmpty() && trabajando) avisos.notify(1, Trabajo.aviso(this, nombre, (p * 100).toInt()))
                     },
-                    { f -> responder(id, "ok", info(Uri.fromFile(f))) },
-                    { e -> fallo(id, e) },
+                    { f -> responder(id, "ok", info(Uri.fromFile(f)).apply { if (final != null) put("uri", final.first.toString()) }) },
+                    { e ->
+                        final?.let { descartar(it.first) }
+                        fallo(id, e)
+                    },
                 )
                 return
             }
@@ -310,13 +314,77 @@ class MainActivity : Activity() {
             "pares" -> motor.pares(uri!!, a.getJSONArray("ts"), a.getDouble("paso"), a.getInt("w"), a.getInt("h"))
             "cuadros" -> motor.cuadros(uri!!)
             "libre" -> motor.carpeta.usableSpace
-            "limpiar" -> motor.carpeta.listFiles()?.forEach { it.delete() }.let { null }
-            // Solo se borran temporales propios
-            "borrar" -> uri!!.takeIf { it.scheme == "file" }?.let { File(motor.carpeta, it.lastPathSegment!!).delete() }
-            "guardar" -> guardar(a.getString("nombre"), "video/mp4", a.getString("carpeta")) { o -> contentResolver.openInputStream(uri!!)!!.use { it.copyTo(o, 1 shl 20) } }
+            "limpiar" -> limpiar()
+            // Solo se borran temporales propios y videos que todavía no se publicaron en la galería
+            "borrar" -> if (uri!!.scheme == "file") File(motor.carpeta, uri.lastPathSegment!!).delete() else descartar(uri)
+            "guardar" -> if (a.getString("carpeta").isEmpty() && uri in reservados) publicar(uri!!, a.getString("nombre")) else guardar(a.getString("nombre"), "video/mp4", a.getString("carpeta")) { o -> contentResolver.openInputStream(uri!!)!!.use { it.copyTo(o, 1 shl 20) } }
             "guardarFoto" -> guardar(a.getString("nombre"), "image/jpeg", "") { it.write(Base64.decode(a.getString("datos"), Base64.DEFAULT)) }
             else -> error("no existe $metodo")
         }
+    }
+
+    // ---------- Comprimir directo en la galería ----------
+
+    // Archivos creados en la galería, ocultos hasta que el video esté listo
+    private val reservados = java.util.Collections.synchronizedSet(mutableSetOf<Uri>())
+
+    private fun reservar(): Pair<Uri, File>? = runCatching {
+        val u = contentResolver.insert(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "tmp-${System.currentTimeMillis()}.mp4")
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/Recorta y comprime")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            },
+        )!!
+        reservados += u
+        @Suppress("DEPRECATION")
+        val ruta = contentResolver.query(u, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)!!.use { it.moveToFirst(); it.getString(0) }
+        val f = File(ruta)
+        // El archivo lo tiene que crear la galería: por la ruta, Android dice que ya existe
+        contentResolver.openFileDescriptor(u, "rw")!!.close()
+        // Si no se puede escribir ahí, se usa un temporal y se copia
+        f.outputStream().close()
+        u to f
+    }.getOrElse {
+        reservados.toList().forEach(::descartar)
+        null
+    }
+
+    private fun descartar(u: Uri) {
+        if (reservados.remove(u)) runCatching { contentResolver.delete(u, null, null) }
+    }
+
+    private fun publicar(u: Uri, nombre: String): JSONObject {
+        contentResolver.update(
+            u,
+            ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, nombre)
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            },
+            null, null,
+        )
+        reservados -= u
+        return info(u)
+    }
+
+    /** Borra lo que quedó a medias de la vez anterior. Devuelve si se puede comprimir directo en la galería. */
+    private fun limpiar(): Boolean {
+        motor.carpeta.listFiles()?.forEach { it.delete() }
+        if (Build.VERSION.SDK_INT < 30) return false
+        runCatching {
+            contentResolver.delete(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+                    putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, "owner_package_name=? AND _display_name LIKE 'tmp-%'")
+                    putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(packageName))
+                },
+            )
+        }
+        // Se prueba de verdad: de esto depende cuánto espacio se pide
+        return reservar()?.also { descartar(it.first) } != null
     }
 
     /** Guarda en la carpeta elegida, o en la galería si no hay. Android agrega un número si el nombre ya existe. */

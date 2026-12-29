@@ -1,8 +1,8 @@
 // Versión de Android de video.js: mismas funciones, pero comprime el motor de Android (Motor.kt) y no el navegador.
 // Acá queda la elección del bitrate, que usa los mismos cálculos que la web
-import { geo, plan, elegir, tramo, compatible, automatica, mb, MB } from "./calc.js";
+import { geo, plan, elegir, tramo, compatible, automatica, mb, fmt, MB } from "./calc.js";
 import { CW, CH, OBJETIVO, dificultad, parecido, proximo, inicial, comun } from "./calidad.js";
-import { borrarTmp, fits } from "./store.js";
+import { borrarTmp, libre, directo } from "./store.js";
 const { pedir, Archivo } = window.nativo;
 
 let stopped = false;
@@ -102,6 +102,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
         fps: fps > 31 && height < lado ? 30 : 0,
         portada: full ? portada : "",
         nombre: full ? v.file.name : "",
+        directo: full && directo(),
       },
       full ? progreso : undefined,
     );
@@ -164,12 +165,15 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   }
 
   const test = Math.min(6, secs), from = start + (secs - test) / 2, pruebas = auto ? [auto] : [];
-  for (const f of auto ? [] : [1, 0.5, 0.3]) {
+  for (let f = 1; !auto && pruebas.length < 4; ) {
     aviso("Prueba rápida en " + height + "p, unos segundos…");
     const x = await convert(from, from + test, p.rate * f);
     borrarTmp(x.uri);
     pruebas.push({ rate: p.rate * f, bps: (x.size * 8) / test });
-    if (pruebas.at(-1).bps < p.limit) break;
+    const { bps } = pruebas.at(-1);
+    if (bps < p.limit) break;
+    // Si el codificador se pasó de lo pedido, se le pide menos en la misma medida
+    f *= Math.max(Math.min(0.5, (p.rate + p.sound) / bps), 0.1);
   }
   const pick = elegir(pruebas, { ...p, edited });
   if (!pick) {
@@ -177,9 +181,13 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
       throw claro("No entra en " + s.max + " MB: con la calidad más baja llegaría a unos " + mb((pruebas.at(-1).bps * secs) / 8) + ". Elige un tamaño de salida más chico, recorta el video o sube el peso máximo.");
     throw claro("La prueba muestra que este celular no logra reducirlo lo suficiente. Elige un tamaño de salida más chico.");
   }
-  const peso = (pick.bps * secs) / 8, lugar = peso * 1.1 * copias;
+  const peso = (pick.bps * secs) / 8, lugar = peso * 1.1 * (directo() ? 1 : copias) + 50e6, hay = await libre();
   v.est = "Peso estimado: " + mb(peso) + " en " + height + "p. ";
-  if (!(await fits(lugar))) throw Object.assign(Error("espacio"), { name: "QuotaExceededError", lugar });
+  if (hay < lugar)
+    throw claro(
+      "⚠️ No hay espacio suficiente. El video comprimido pesaría unos " + fmt(peso) + ". Hacen falta " + fmt(lugar) + " libres y hay " + fmt(hay) +
+        ". Libera espacio y toca «Comprimir cola» para seguir. (Pedido " + Math.round((pick.rate + p.sound) / 1000) + " kbps, medido " + Math.round(pick.bps / 1000) + " kbps, " + Math.round(secs) + " s)",
+    );
   aviso("Comprimiendo. " + v.est);
   empieza();
   const blob = await convert(start, end, pick.rate, true);

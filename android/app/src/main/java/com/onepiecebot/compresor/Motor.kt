@@ -105,11 +105,21 @@ class Motor(private val c: Context) {
         }
     }
 
-    /** Corre en el hilo principal. listo y error se llaman una sola vez. */
-    fun convertir(uri: Uri, a: JSONObject, progreso: (Double) -> Unit, listo: (File) -> Unit, error: (Throwable) -> Unit) {
+    /** Bitrate constante si el codificador lo acepta: con el variable, algunos celulares se pasan varias veces de lo pedido. */
+    private fun modo(mime: String): Int {
+        val todos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder && mime in it.supportedTypes }
+        val usados = todos.filter { it.isHardwareAccelerated }.ifEmpty { todos }
+        val cbr = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+        val hay = usados.any { it.getCapabilitiesForType(mime).encoderCapabilities.isBitrateModeSupported(cbr) }
+        return if (hay) cbr else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+    }
+
+    /** Corre en el hilo principal. destino: dónde escribir, o null para un temporal. listo y error se llaman una sola vez. */
+    fun convertir(uri: Uri, a: JSONObject, destino: File?, progreso: (Double) -> Unit, listo: (File) -> Unit, error: (Throwable) -> Unit) {
         val g = a.getJSONObject("g")
         val limpio = a.getBoolean("clean")
-        val salida = nuevo("mp4")
+        val salida = destino ?: nuevo("mp4")
+        val mime = if (a.getBoolean("hevc")) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         val clip = MediaItem.ClippingConfiguration.Builder()
             .setStartPositionMs((a.getDouble("start") * 1000).toLong())
             .setEndPositionMs((a.getDouble("end") * 1000).toLong())
@@ -126,13 +136,13 @@ class Motor(private val c: Context) {
             .setRequestedVideoEncoderSettings(
                 VideoEncoderSettings.Builder()
                     .setBitrate(a.getInt("rate"))
-                    .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                    .setBitrateMode(modo(mime))
                     .build(),
             )
             .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(maxOf(a.getInt("sound"), 32000)).build())
             .build()
         val t = Transformer.Builder(c)
-            .setVideoMimeType(if (a.getBoolean("hevc")) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
+            .setVideoMimeType(mime)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(codificador)
             // Media3 corta si pasan 25 segundos sin escribir nada; un celular lento o caliente puede tardar más

@@ -93,9 +93,10 @@ export function plan({ bytes, dur, secs, height, fps, hevc, opt, mute, max = 0, 
 }
 
 // Elige entre las pruebas ya hechas, de mayor a menor calidad. bps = lo que pesó de verdad cada una.
-// Si se editó el video se acepta aunque no reduzca, pero nunca por encima del peso máximo
+// Si se editó el video se acepta aunque no reduzca, pero nunca por encima del peso máximo. Como ninguna reduce, va la más chica:
+// hay codificadores que se pasan varias veces del bitrate pedido
 export function elegir(pruebas, { limit, tope, edited }) {
-  return pruebas.find(p => p.bps < limit) ?? (edited ? pruebas.find(p => p.bps < tope) : undefined);
+  return pruebas.find(p => p.bps < limit) ?? (edited ? pruebas.filter(p => p.bps < tope).sort((a, b) => a.bps - b.bps)[0] : undefined);
 }
 
 // ---------- Revisión y nombres ----------

@@ -117,8 +117,8 @@ test("elegir: la primera prueba que reduce", () => {
 
 test("elegir: un video editado se acepta aunque no reduzca, pero nunca por encima del máximo", () => {
   const pr = [{ bps: 900 }, { bps: 500 }, { bps: 300 }];
-  assert.equal(elegir(pr, { limit: 100, tope: Infinity, edited: true }), pr[0]);
-  assert.equal(elegir(pr, { limit: 100, tope: 600, edited: true }), pr[1]);
+  assert.equal(elegir(pr, { limit: 100, tope: Infinity, edited: true }), pr[2]);
+  assert.equal(elegir(pr, { limit: 100, tope: 600, edited: true }), pr[2]);
   assert.equal(elegir(pr, { limit: 100, tope: 200, edited: true }), undefined);
   assert.equal(elegir(pr, { limit: 100, tope: Infinity, edited: false }), undefined);
 });
