@@ -97,17 +97,20 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   const portada = s.cover ? await aJpeg(s.cover) : "";
   v.info = w + "×" + h + ", " + d.codec + ", " + fps + " fps, " + mb(v.file.size) + ", " + Math.round(dur) + " s";
 
-  // Si el decodificador del celular se traba, se prueba una vez más con el que no usa el chip de video
-  let soft = false, parte = 0;
+  // Si un decodificador falla, se prueba una vez más: puede ser algo pasajero y no el video.
+  // Para la imagen, el segundo intento usa el decodificador que no depende del chip de video
+  let soft = false, sordo = false, parte = 0;
   async function conReintento(a, b, convertir) {
     try {
       return await convertir();
     } catch (e) {
-      if (e.name === "AUDIO") throw sonidoRoto();
-      if (stopped || !TRABADO.test(e.name)) throw e;
-      if (soft) throw /DECOD/.test(e.name) ? Object.assign(new DOMException(e.message, "EncodingError"), { at: a + parte * (b - a) }) : e;
+      const sonido = e.name === "AUDIO";
+      if (stopped || !(sonido || TRABADO.test(e.name))) throw e;
+      if (sonido && sordo) throw sonidoRoto();
+      if (!sonido && soft) throw /DECOD/.test(e.name) ? Object.assign(new DOMException(e.message, "EncodingError"), { at: a + parte * (b - a) }) : e;
+      if (sonido) sordo = true;
+      else soft = true;
     }
-    soft = true;
     parte = 0;
     aviso("El decodificador se trabó, reintentando desde el principio…");
     await new Promise(ok => setTimeout(ok, 3000));
