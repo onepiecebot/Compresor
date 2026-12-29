@@ -193,7 +193,12 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
           return cv;
         },
       });
-    } else if (lado > height) video[w > h ? "height" : "width"] = height;
+    } else {
+      // En H.264, los verticales de celular se guardan ya girados: con la marca de rotación, Telegram los recomprime.
+      // El motor solo gira los cuadros de verdad cuando hay un paso propio, aunque no cambie nada
+      if (!hevc && track.rotation) video.process = x => x;
+      if (lado > height) video[w > h ? "height" : "width"] = height;
+    }
 
     const tmp = full ? await nuevoTmp() : null;
     let target;

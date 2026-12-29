@@ -35,7 +35,7 @@ No funciona abriendo `index.html` con doble clic: necesita un servidor.
 
 ## Calidades
 
-Si el celular lo permite, «Más liviano» y «Mejor calidad» salen en H.265. Telegram y otras apps lo convierten a H.264 al mandarlo como video, y ahí el peso sube. Las dos opciones «Compatible» ya salen en H.264 y Telegram las manda con su peso real, salvo los videos con marca de rotación (los verticales de celular), que igual recomprime.
+Si el celular lo permite, «Más liviano» y «Mejor calidad» salen en H.265. Telegram y otras apps lo convierten a H.264 al mandarlo como video, y ahí el peso sube. Las dos opciones «Compatible» ya salen en H.264, con los verticales girados de verdad y sin marca de rotación, para que Telegram las mande con su peso real en 1080p y 720p.
 
 ## Cómo elige el peso
 
