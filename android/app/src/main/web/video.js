@@ -1,0 +1,209 @@
+// Versión de Android de video.js: mismas funciones, pero comprime el motor de Android (Motor.kt) y no el navegador.
+// Acá queda la elección del bitrate, que usa los mismos cálculos que la web
+import { geo, plan, elegir, tramo, compatible, automatica, mb, MB } from "./calc.js";
+import { CW, CH, OBJETIVO, dificultad, parecido, proximo, inicial, comun } from "./calidad.js";
+import { borrarTmp, fits } from "./store.js";
+const { pedir, Archivo } = window.nativo;
+
+let stopped = false;
+export const cargarMotor = async () => {};
+export const hayHevc = () => pedir("hevc");
+export const empezar = () => (stopped = false);
+export const cancelado = () => stopped;
+export function cancelar() {
+  stopped = true;
+  pedir("cancelar");
+}
+export const unread = e => e.name === "NotReadableError" || e.name === "NotFoundError";
+export const reclaimed = () => false;
+const claro = texto => Object.assign(Error(texto), { claro: true });
+
+export const datos = file => pedir("datos", { uri: file.uri });
+export async function revisar(file) {
+  try {
+    await pedir("datos", { uri: file.uri });
+    return "ok";
+  } catch (e) {
+    return unread(e) ? "duda" : { t: 0, why: "" };
+  }
+}
+
+// Igual que en la web: dibuja la vista previa con giro, espejo, encuadre y bandas
+export function paint(c, g, img) {
+  c.fillStyle = "#000";
+  c.fillRect(0, 0, g.W, g.H);
+  c.save();
+  c.beginPath();
+  c.rect((g.W - g.dw) / 2, (g.H - g.dh) / 2, g.dw, g.dh);
+  c.clip();
+  c.translate(g.W / 2 - g.ox * g.k, g.H / 2 - g.oy * g.k);
+  if (g.mirror) c.scale(-1, 1);
+  c.rotate((g.rot * Math.PI) / 180);
+  img((-g.w * g.k) / 2, (-g.h * g.k) / 2, g.w * g.k, g.h * g.k);
+  c.restore();
+}
+
+export function drop(v) {
+  if (v.tmp) borrarTmp(v.tmp);
+  v.tmp = null;
+}
+
+// Cuadros en gris que Android deja en un archivo, uno detrás de otro
+async function grises(r) {
+  const b = new Uint8Array(await (await fetch(new Archivo(r).url)).arrayBuffer()), n = r.w * r.h;
+  borrarTmp(r.uri);
+  return Array.from({ length: Math.floor(b.length / n) }, (_, i) => b.subarray(i * n, (i + 1) * n));
+}
+const aBase64 = blob =>
+  new Promise((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(r.result.split(",")[1]);
+    r.onerror = no;
+    r.readAsDataURL(blob);
+  });
+
+export async function compress(v, s, { muestra = false, copias = 1, aviso = () => {}, empieza = () => {}, progreso = () => {} } = {}) {
+  const sigue = () => {
+    if (stopped) throw Error("cancelado");
+  };
+  const uri = v.file.uri;
+  v.cause = null;
+  v.pct = 0;
+  v.est = "";
+  v.el.querySelector(".hecho")?.remove();
+  v.step = "lectura del original";
+  const d = await pedir("datos", { uri }).catch(e => {
+    throw unread(e) ? new DOMException("original", "NotFoundError") : e;
+  });
+  v.step = "compresión";
+  const { dur, w, h } = d, { start, end, secs } = tramo(s.a, s.b, dur);
+  if (secs <= 0) throw claro("El fin del recorte debe ser posterior al inicio.");
+  const lado = Math.min(w, h), fps = Math.round(d.fps);
+  const height = Math.min(s.res || Infinity, lado), outFps = height === lado ? fps : Math.min(fps, 30);
+  const hevc = !compatible(s.opt) && (await hayHevc());
+  const mute = s.mute || !d.audio;
+  const p = plan({ bytes: v.file.size, dur, secs, height, fps: outFps, hevc, opt: s.opt, mute, max: s.max });
+  const g = geo(s, w, h, height), edited = g.edited || !!s.cover || s.mute || secs < dur - 0.5;
+  const base = (v.file.size * secs) / dur;
+  const portada = s.cover && v.portada ? await aBase64(v.portada) : "";
+  v.info = w + "×" + h + ", " + d.codec + ", " + fps + " fps, " + mb(v.file.size) + ", " + Math.round(dur) + " s";
+
+  async function convert(a, b, rate, full = false) {
+    sigue();
+    const r = await pedir(
+      "convertir",
+      {
+        uri, start: a, end: b, hevc, mute, g, clean: s.clean,
+        rate: Math.round(rate), sound: p.sound,
+        fps: fps > 31 && height < lado ? 30 : 0,
+        portada: full ? portada : "",
+        nombre: full ? v.file.name : "",
+      },
+      full ? progreso : undefined,
+    );
+    sigue();
+    return new Archivo(r);
+  }
+
+  // Mide qué tan difícil es cada momento del video
+  async function explorar() {
+    const n = Math.min(Math.max(Math.round((end - start) / 2), 4), 24);
+    const ts = Array.from({ length: n }, (_, i) => start + ((i + 0.5) * (end - start)) / n);
+    const f = await grises(await pedir("pares", { uri, ts, paso: 1 / outFps, w: CW, h: CH }));
+    return ts.map((t, i) => ({ t, c: dificultad(f[2 * i + 1], f[2 * i]) }));
+  }
+  // Compara contra la misma escena comprimida casi sin pérdida: así las dos pasan por el mismo camino
+  // y solo se mide lo que quita el bitrate
+  async function comparar(ref, x) {
+    const [a, b] = [await grises(await pedir("cuadros", { uri: ref.uri })), await grises(await pedir("cuadros", { uri: x.uri }))];
+    const dbs = a.map((f, i) => parecido(f, b[i], g.W));
+    return dbs.reduce((m, n) => m + n) / dbs.length;
+  }
+  async function medir() {
+    aviso("Midiendo cuánto se puede comprimir…");
+    const orden = (await explorar()).toSorted((a, b) => a.c - b.c);
+    const elegidos = new Set((secs < 40 ? [0.5, 0.9] : [0.5, 0.9, 0.2, 0.7]).map(q => orden[Math.floor(q * orden.length)]));
+    const rates = [], len = Math.min(3, secs);
+    let k = 1, real = 1;
+    for (const q of elegidos) {
+      const a = Math.min(q.t, end - len), hechas = [], ref = await convert(a, a + len, Math.min(p.preset * 6, 50e6));
+      let rate = k * inicial(q.c, p.preset);
+      for (let i = 0; i < 2; i++) {
+        const x = await convert(a, a + len, rate);
+        real = (x.size * 8) / len / (rate + p.sound);
+        hechas.push({ rate, db: await comparar(ref, x) });
+        borrarTmp(x.uri);
+        rate = proximo(hechas);
+        if (Math.abs(hechas.at(-1).db - OBJETIVO) < 0.7) break;
+      }
+      borrarTmp(ref.uri);
+      rates.push(rate);
+      k = rate / inicial(q.c, p.preset);
+    }
+    const techo = Math.min(p.limit * 0.75, p.preset * 1.5 + p.sound) / real - p.sound;
+    const rate = Math.max(Math.min(comun(rates), techo), p.preset * 0.08);
+    return { rate, bps: (rate + p.sound) * real };
+  }
+  // Si no se puede medir, sale como «Compatible»
+  const auto =
+    automatica(s.opt) &&
+    (await medir().catch(e => {
+      if (stopped || unread(e)) throw e;
+      console.warn("sin medir: " + e.message);
+      return null;
+    }));
+
+  if (muestra) {
+    const len = Math.min(5, secs), mid = start + (secs - len) / 2;
+    const x = await convert(mid, mid + len, auto ? auto.rate : p.rate);
+    return { blob: x, size: auto ? (auto.bps * secs) / 8 : (x.size * secs) / len, base, mid, len };
+  }
+
+  const test = Math.min(6, secs), from = start + (secs - test) / 2, pruebas = auto ? [auto] : [];
+  for (const f of auto ? [] : [1, 0.5, 0.3]) {
+    aviso("Prueba rápida en " + height + "p, unos segundos…");
+    const x = await convert(from, from + test, p.rate * f);
+    borrarTmp(x.uri);
+    pruebas.push({ rate: p.rate * f, bps: (x.size * 8) / test });
+    if (pruebas.at(-1).bps < p.limit) break;
+  }
+  const pick = elegir(pruebas, { ...p, edited });
+  if (!pick) {
+    if (pruebas.at(-1).bps >= p.tope)
+      throw claro("No entra en " + s.max + " MB: con la calidad más baja llegaría a unos " + mb((pruebas.at(-1).bps * secs) / 8) + ". Elige un tamaño de salida más chico, recorta el video o sube el peso máximo.");
+    throw claro("La prueba muestra que este celular no logra reducirlo lo suficiente. Elige un tamaño de salida más chico.");
+  }
+  const peso = (pick.bps * secs) / 8, lugar = peso * 1.1 * copias;
+  v.est = "Peso estimado: " + mb(peso) + " en " + height + "p. ";
+  if (!(await fits(lugar))) throw Object.assign(Error("espacio"), { name: "QuotaExceededError", lugar });
+  aviso("Comprimiendo. " + v.est);
+  empieza();
+  const blob = await convert(start, end, pick.rate, true);
+  v.tmp = blob.uri;
+  blob.guardado = u => botones(v, u);
+  return {
+    blob,
+    base,
+    recortado: secs < dur - 0.5,
+    codec: hevc ? "H.265" : "H.264",
+    heavy: !edited && blob.size >= base,
+    dims: g.edited ? " (" + g.W + "×" + g.H + ")" : "",
+    mudo: false,
+    size: height,
+    orig: lado,
+    pasado: s.max > 0 && blob.size > s.max * MB,
+  };
+}
+
+// Cuando el video ya está guardado
+function botones(v, uri) {
+  const div = document.createElement("div");
+  div.className = "row hecho";
+  for (const [texto, metodo] of [["Compartir", "compartir"], ["Ver", "ver"]]) {
+    const b = document.createElement("button");
+    b.textContent = texto;
+    b.onclick = () => pedir(metodo, { uri }).catch(e => pedir("cartel", { texto: "No se pudo abrir: " + e.message }));
+    div.append(b);
+  }
+  v.el.append(div);
+}
