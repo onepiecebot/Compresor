@@ -63,6 +63,11 @@ export function partes({ a, b, dur, bytes, n, porMB }) {
 const AUDIO = [128000, 96000, 64000, 48000, 32000];
 const VIDEO_MIN = 40000;
 
+// Las opciones compatibles salen en H.264: otras apps, como Telegram, las mandan sin recomprimir
+export const compatible = opt => opt.startsWith("compat");
+// Parte del bitrate de imagen que usa cada opción liviana
+const PARTE = { liviano: 0.7, compatmin: 0.6 };
+
 // Reparte el peso entre imagen y sonido.
 // bytes y dur: del original completo. secs: del tramo. max: peso máximo en MB (0 = sin límite)
 // audios: bitrates que este celular sabe producir
@@ -81,7 +86,7 @@ export function plan({ bytes, dur, secs, height, fps, hevc, opt, mute, max = 0, 
     // El sonido baja hasta que la imagen se lleve por lo menos la mitad
     sound = opciones.find(x => libre - x >= x) ?? opciones.at(-1) ?? 96000;
   }
-  const rate = Math.max(Math.min(preset, libre - sound) * (opt === "liviano" ? 0.7 : 1), VIDEO_MIN);
+  const rate = Math.max(Math.min(preset, libre - sound) * (PARTE[opt] ?? 1), VIDEO_MIN);
   return { rate, sound, limit, tope };
 }
 
