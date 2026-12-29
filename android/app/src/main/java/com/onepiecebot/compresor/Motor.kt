@@ -49,6 +49,7 @@ class Motor(private val c: Context) {
     private var actual: Transformer? = null
     private var alCancelar: (() -> Unit)? = null
     private var serie = 0
+    var demora = 60_000L
 
     private fun nuevo(ext: String) = File(carpeta, "${System.currentTimeMillis()}-${serie++}.$ext")
 
@@ -133,6 +134,8 @@ class Motor(private val c: Context) {
             .setVideoMimeType(if (a.getBoolean("hevc")) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(codificador)
+            // Media3 corta si pasan 25 segundos sin escribir nada; un celular lento o caliente puede tardar más
+            .setMaxDelayBetweenMuxerSamplesMs(demora)
             // Verticales girados de verdad: con la marca de rotación, Telegram los recomprime
             .setPortraitEncodingEnabled(true)
             .apply { if (a.getBoolean("clean")) setMuxerFactory(InAppMp4Muxer.Factory { it.clear() }) }

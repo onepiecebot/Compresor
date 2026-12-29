@@ -18,6 +18,8 @@ import android.util.Base64
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -54,6 +56,7 @@ class MainActivity : Activity() {
         // Con la app en segundo plano, la página sigue teniendo prioridad
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         web.webViewClient = Cliente()
+        web.webChromeClient = Selector()
         web.addJavascriptInterface(Puente(), "Android")
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         setContentView(web)
@@ -101,6 +104,18 @@ class MainActivity : Activity() {
     fun js(codigo: String) = runOnUiThread { if (!isDestroyed) web.evaluateJavascript(codigo, null) }
 
     // ---------- Página y archivos ----------
+
+    /** Los botones de elegir un archivo de la propia página, como la foto de la portada. */
+    private var paraPagina: ValueCallback<Array<Uri>>? = null
+
+    private inner class Selector : WebChromeClient() {
+        override fun onShowFileChooser(v: WebView, listo: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+            paraPagina?.onReceiveValue(null)
+            paraPagina = listo
+            startActivityForResult(p.createIntent(), PAGINA)
+            return true
+        }
+    }
 
     private inner class Cliente : WebViewClient() {
         // La página nunca sale de la app
@@ -336,6 +351,11 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(pedido: Int, resultado: Int, d: Intent?) {
+        if (pedido == PAGINA) {
+            paraPagina?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultado, d))
+            paraPagina = null
+            return
+        }
         val id = eligiendo
         if (resultado != RESULT_OK || d == null) return responder(id, "error", JSONObject().put("name", "AbortError").put("message", "cancelado"))
         intentar(id) {
@@ -361,6 +381,7 @@ class MainActivity : Activity() {
         const val ORIGEN = "https://appassets.androidplatform.net"
         private const val VIDEOS = 1
         private const val CARPETA = 2
+        private const val PAGINA = 3
         private val PANTALLA = setOf(
             "elegirVideos", "elegirCarpeta", "permisoAvisos", "convertir", "cancelar", "trabajar", "tenue", "avisar", "cartel", "compartir", "ver", "compartidos",
         )

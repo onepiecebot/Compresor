@@ -201,6 +201,7 @@ const resumen = v => ({
   want: v.want,
   rot: v.rot,
   portada: v.portada || null,
+  foto: !!v.foto,
   skip: !!(v.skip || v.sano),
 });
 function restaurar(v, d) {
@@ -210,7 +211,7 @@ function restaurar(v, d) {
   setRes(v, d.want);
   v.rot = d.rot;
   v.skip = d.skip;
-  if (d.portada) ponerPortada(v, d.portada);
+  if (d.portada) ponerPortada(v, d.portada, d.foto);
 }
 function remember() {
   clearTimeout(anotar);
@@ -287,6 +288,7 @@ function sizes(v, w, h) {
   v.q(".res").innerHTML = opciones(alturas(p).map((x, i) => [x, x + "p" + (i ? "" : " (igual al original)")]));
   setRes(v, v.want);
   v.q(".padl").hidden = isStd(w, h);
+  Object.assign(v, { w, h });
   v.q(".or").textContent = "Original: " + p + "p (" + w + "×" + h + ", " + v.codec + ")";
 }
 async function prepare(v) {
@@ -341,13 +343,39 @@ function photo(v) {
   motor.paint(c, g, (x, y, dw, dh) => c.drawImage(vid, x, y, dw, dh));
   cv.toBlob(b => descargar(b, outName(v) + "-foto.jpg"), "image/jpeg", 0.92);
 }
-// La portada se guarda como imagen, para poder recuperarla con la cola
-async function ponerPortada(v, blob) {
+// La portada se guarda como imagen, para poder recuperarla con la cola.
+// foto: es una imagen elegida aparte, no un momento del video
+async function ponerPortada(v, blob, foto = false) {
   v.portada = blob;
+  v.foto = foto;
   v.cover = blob && (await createImageBitmap(blob).catch(() => null));
+  const tapa = v.q(".tapa");
+  URL.revokeObjectURL(tapa.src);
+  tapa.hidden = !v.cover;
+  if (v.cover) tapa.src = URL.createObjectURL(blob);
   v.q(".portada").textContent = v.cover ? "Quitar portada" : "Usar este momento como portada";
   titulos(v);
   remember();
+}
+// Achica la foto elegida: las de la cámara son mucho más grandes que cualquier video
+async function leerFoto(file) {
+  const b = await createImageBitmap(file), k = Math.min(1, 2560 / Math.max(b.width, b.height));
+  const cv = new OffscreenCanvas(Math.round(b.width * k), Math.round(b.height * k));
+  cv.getContext("2d").drawImage(b, 0, 0, cv.width, cv.height);
+  return cv.convertToBlob({ type: "image/jpeg", quality: 0.95 });
+}
+// El motor pone la portada antes de girar y encuadrar. Un momento del video tiene que girar con él,
+// pero una foto va derecha y entera: se dibuja con los cambios al revés, para que queden compensados
+function portadaFinal(v) {
+  if (!v.foto || !v.cover || !v.w) return v.cover;
+  const { w, h, cover } = v, g = geo(ajustes(v), w, h, Math.min(w, h));
+  const m = new DOMMatrix().translate(g.W / 2 - g.ox * g.k, g.H / 2 - g.oy * g.k).scale(g.mirror ? -1 : 1, 1).rotate(g.rot).scale(g.k).translate(-w / 2, -h / 2);
+  const cv = new OffscreenCanvas(w, h), c = cv.getContext("2d");
+  c.fillRect(0, 0, w, h);
+  c.setTransform(m.inverse());
+  const k = Math.min(g.dw / cover.width, g.dh / cover.height), a = cover.width * k, b = cover.height * k;
+  c.drawImage(cover, (g.W - a) / 2, (g.H - b) / 2, a, b);
+  return cv;
 }
 async function cuadro(vid) {
   if (!vid.videoWidth) return null;
@@ -375,7 +403,8 @@ const TARJETA = `<strong></strong><video controls playsinline preload="metadata"
   <div class="row"><label>Encuadre <select class="frame"><option value="0">Original</option><option value="0.5625">Vertical 9:16</option><option value="1">Cuadrado 1:1</option><option value="1.77778">Horizontal 16:9</option></select></label><label class="posl" hidden>Mover <input type="range" class="pos" min="0" max="100" value="50"></label></div>
   <div class="row"><label class="padl" hidden><input type="checkbox" class="pad"> Rellenar con bandas negras a tamaño estándar</label></div>
   <p>Para la portada o la foto, pausa el video en el momento que quieras.</p>
-  <div class="row"><button class="portada">Usar este momento como portada</button><button class="foto">Guardar foto</button></div></details>
+  <div class="row"><button class="portada">Usar este momento como portada</button><label class="subir">Elegir una foto como portada<input type="file" accept="image/*"></label><button class="foto">Guardar foto</button></div>
+  <img class="tapa" alt="Portada elegida" hidden></details>
   <details><summary>Dividir en partes</summary>
   <div class="row"><label>Partes de <input type="number" class="plen" min="1" value="60"></label><select class="pby" aria-label="Unidad"><option value="s">segundos</option><option value="mb">MB</option></select><button class="dividir">Dividir</button></div></details>
   <div class="row"><button class="del">Quitar</button></div>
@@ -473,6 +502,17 @@ function add(file, d) {
   q(".portada").onclick = async () => {
     await ponerPortada(v, v.cover ? null : await cuadro(vid));
     reset(v);
+  };
+  q(".subir input").onclick = e => (e.target.value = "");
+  q(".subir input").onchange = async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      await ponerPortada(v, await leerFoto(f), true);
+      reset(v);
+    } catch {
+      q(".st").textContent = "No pude abrir esa foto. Prueba con otra, en JPG o PNG.";
+    }
   };
   q(".foto").onclick = () => photo(v);
   q(".dividir").onclick = () => split(v);
@@ -694,7 +734,7 @@ $("go").onclick = async () => {
     try {
       await v.ready;
       if (v.failed) await prepare(v);
-      const r = await motor.compress(v, ajustes(v), {
+      const r = await motor.compress(v, { ...ajustes(v), cover: portadaFinal(v) }, {
         copias: folder ? 2 : 1,
         aviso: t => (st.textContent = $("dimp").textContent = t),
         empieza: () => {

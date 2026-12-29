@@ -54,13 +54,17 @@ async function grises(r) {
   borrarTmp(r.uri);
   return Object.assign(Array.from({ length: Math.floor(b.length / n) }, (_, i) => b.subarray(i * n, (i + 1) * n)), { ancho: r.w });
 }
-const aBase64 = blob =>
-  new Promise((ok, no) => {
+async function aJpeg(img) {
+  const cv = new OffscreenCanvas(img.width, img.height);
+  cv.getContext("2d").drawImage(img, 0, 0);
+  const blob = await cv.convertToBlob({ type: "image/jpeg", quality: 0.95 });
+  return new Promise((ok, no) => {
     const r = new FileReader();
     r.onload = () => ok(r.result.split(",")[1]);
     r.onerror = no;
     r.readAsDataURL(blob);
   });
+}
 
 export async function compress(v, s, { muestra = false, copias = 1, aviso = () => {}, empieza = () => {}, progreso = () => {} } = {}) {
   const sigue = () => {
@@ -85,7 +89,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   const p = plan({ bytes: v.file.size, dur, secs, height, fps: outFps, hevc, opt: s.opt, mute, max: s.max });
   const g = geo(s, w, h, height), edited = g.edited || !!s.cover || s.mute || secs < dur - 0.5;
   const base = (v.file.size * secs) / dur;
-  const portada = s.cover && v.portada ? await aBase64(v.portada) : "";
+  const portada = s.cover ? await aJpeg(s.cover) : "";
   v.info = w + "×" + h + ", " + d.codec + ", " + fps + " fps, " + mb(v.file.size) + ", " + Math.round(dur) + " s";
 
   async function convert(a, b, rate, full = false) {
