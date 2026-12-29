@@ -15,6 +15,7 @@ Necesita un navegador con WebCodecs, por ejemplo Chrome actualizado en Android.
 | `calidad.js` | Cálculos de la calidad automática: dificultad de una escena y parecido con el original |
 | `store.js` | Carpeta temporal, carpeta elegida y cola guardada |
 | `sw.js` | Uso sin internet |
+| `icon.svg` | Original del ícono; de ahí salen `icon-192.png` e `icon-512.png` |
 | `lib/` | Mediabunny 1.25.0, licencia MPL-2.0 |
 | `tests/` | Pruebas de `calc.js` y `calidad.js` |
 
