@@ -10,7 +10,7 @@ let hevc = false;
 let folder = null, lock = null, installEvent;
 let busy = false, checking = false, activo = null, unwait, hid = "";
 
-const OPT = { liviano: "Más liviano", calidad: "Mejor calidad", compat: "Compatible (H.264)", compatmin: "Compatible más liviano (H.264)" };
+const OPT = { liviano: "Más liviano", calidad: "Mejor calidad", compat: "Compatible (H.264)", compatmin: "Compatible automático (H.264)" };
 // Sin H.265 todo sale en H.264: las opciones compatibles no agregan nada
 const calidades = () => Object.keys(OPT).filter(k => !compatible(k) || hevc);
 const opciones = pares => pares.map(([k, t]) => `<option value="${k}">${t}</option>`).join("");

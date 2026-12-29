@@ -1,5 +1,6 @@
 // Lectura, revisión y compresión de videos con Mediabunny (WebCodecs)
-import { geo, intact, plan, elegir, tramo, compatible, mb, MB } from "./calc.js";
+import { geo, intact, plan, elegir, tramo, compatible, automatica, mb, MB } from "./calc.js";
+import { CW, CH, OBJETIVO, gris, dificultad, parecido, proximo, inicial, comun } from "./calidad.js";
 import { freshTmp, nuevoTmp, borrarTmp, fits } from "./store.js";
 
 let M, current = null, stopped = false, cortar = null;
@@ -26,10 +27,15 @@ export const reclaimed = e => /reclaim/i.test(e.message);
 let cbr = true; // bitrate constante: evita que Android suba el peso por su cuenta
 let outFps = 30;
 let soft = false; // decodificador por software, para un reintento
+let mira = null; // recibe cada cuadro justo antes de codificarlo
 if (window.VideoEncoder) {
-  const configure = VideoEncoder.prototype.configure;
+  const { configure, encode } = VideoEncoder.prototype;
   VideoEncoder.prototype.configure = function (c) {
     return configure.call(this, { ...c, framerate: outFps, ...(cbr && { bitrateMode: "constant" }) });
+  };
+  VideoEncoder.prototype.encode = function (f, o) {
+    mira?.(f);
+    return encode.call(this, f, o);
   };
 }
 if (window.VideoDecoder) {
@@ -109,6 +115,72 @@ export function paint(c, g, img) {
   c.rotate((g.rot * Math.PI) / 180);
   img((-g.w * g.k) / 2, (-g.h * g.k) / 2, g.w * g.k, g.h * g.k);
   c.restore();
+}
+
+// ---------- Calidad automática ----------
+
+let chico, grande;
+const lienzo = (w, h) => new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: false });
+function achicar(dibujar) {
+  chico ??= lienzo(CW, CH);
+  dibujar(chico);
+  return gris(chico.getImageData(0, 0, CW, CH).data);
+}
+function entero(w, h, dibujar) {
+  if (grande?.canvas.width !== w || grande.canvas.height !== h) grande = lienzo(w, h);
+  dibujar(grande);
+  return gris(grande.getImageData(0, 0, w, h).data);
+}
+
+// Guarda dos cuadros enteros de una prueba, tal como entran al codificador
+function testigo(len) {
+  const fotos = [], en = [len * 0.5, len * 0.9];
+  const mira = f => {
+    const t = f.timestamp / 1e6, w = f.displayWidth, h = f.displayHeight;
+    if (fotos.length < en.length && t >= en[fotos.length]) fotos.push({ t, w, h, g: entero(w, h, x => x.drawImage(f, 0, 0, w, h)) });
+  };
+  return { fotos, mira };
+}
+
+// Qué tan parecido quedó lo comprimido a lo que entró al codificador
+async function comparar(blob, fotos) {
+  const sink = new M.VideoSampleSink(await abrir(blob).getPrimaryVideoTrack()), dbs = [];
+  for (const { t, w, h, g } of fotos) {
+    const s = await sink.getSample(t + 0.002);
+    if (s && Math.abs(s.timestamp - t) < 0.01) dbs.push(parecido(g, entero(w, h, x => s.draw(x, 0, 0, w, h)), w));
+    s?.close();
+  }
+  if (!dbs.length) throw Error("no se pudo medir la calidad");
+  return dbs.reduce((a, b) => a + b) / dbs.length;
+}
+
+// Dificultad en momentos repartidos por el tramo. Si hay un cuadro clave cerca se usa ese, que se lee sin decodificar lo anterior
+async function explorar(track, g, start, end) {
+  const n = Math.min(Math.max(Math.round((end - start) / 2), 4), 40), paso = 1 / outFps + 0.001;
+  const claves = new M.EncodedPacketSink(track), momentos = [];
+  for (let i = 0; i < n; i++) {
+    const t = start + ((i + 0.5) * (end - start)) / n, k = await claves.getKeyPacket(t);
+    momentos.push(k && k.timestamp >= start && t - k.timestamp < 1.1 ? k.timestamp : t);
+  }
+  const ts = [...new Set(momentos)].flatMap(t => [t + 0.001, t + paso]), puntos = [];
+  let ant = null, antT = 0, i = 0;
+  for await (const s of new M.VideoSampleSink(track).samplesAtTimestamps(ts)) {
+    if (stopped) {
+      s?.close();
+      break;
+    }
+    const x = s && achicar(c => {
+      c.save();
+      c.scale(CW / g.W, CH / g.H);
+      paint(c, g, (a, b, dw, dh) => s.draw(c, a, b, dw, dh));
+      c.restore();
+    });
+    if (i++ % 2) ant && x && s.timestamp > antT && puntos.push({ t: antT, c: dificultad(x, ant) });
+    else [ant, antT] = [x, s?.timestamp];
+    s?.close();
+  }
+  if (!puntos.length) throw Error("no se pudo medir el video");
+  return puntos;
 }
 
 export function drop(v) {
@@ -244,16 +316,53 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
     }
   }
 
+  // Calidad automática: comprime muestras de escenas de distinta dificultad, las compara con el original
+  // y saca de ahí el bitrate que necesita el video
+  async function medir() {
+    aviso("Midiendo cuánto se puede comprimir…");
+    const orden = (await explorar(track, g, start, end)).toSorted((a, b) => a.c - b.c);
+    const elegidos = new Set((secs < 40 ? [0.5, 0.9] : [0.5, 0.9, 0.2, 0.7]).map(q => orden[Math.floor(q * orden.length)]));
+    const rates = [], len = Math.min(3, secs);
+    let k = 1, real = 1;
+    for (const q of elegidos) {
+      const a = Math.min(q.t, end - len), hechas = [];
+      let rate = k * inicial(q.c, p.preset);
+      for (let i = 0; i < 2; i++) {
+        const w = testigo(len);
+        mira = w.mira;
+        const { blob } = await prueba({ start: a, end: a + len }, rate).finally(() => (mira = null));
+        real = (blob.size * 8) / len / (rate + p.sound);
+        hechas.push({ rate, db: await comparar(blob, w.fotos) });
+        rate = proximo(hechas);
+        if (Math.abs(hechas.at(-1).db - OBJETIVO) < 0.7) break;
+      }
+      rates.push(rate);
+      // La siguiente escena arranca de lo aprendido con esta
+      k = rate / inicial(q.c, p.preset);
+    }
+    // Nunca pesa más que «Compatible» con un original liviano, ni se dispara con uno pesado
+    const techo = Math.min(p.limit * 0.75, p.preset * 1.5 + p.sound) / real - p.sound;
+    const rate = Math.max(Math.min(comun(rates), techo), p.preset * 0.08);
+    return { rate, bps: (rate + p.sound) * real };
+  }
+  // Si no se puede medir, sale como «Compatible»
+  const auto =
+    automatica(s.opt) &&
+    (await medir().catch(e => {
+      if (stopped || unread(e)) throw e;
+      return null;
+    }));
+
   if (muestra) {
     const len = Math.min(5, secs), mid = start + (secs - len) / 2;
-    const out = await prueba({ start: mid, end: mid + len }, p.rate);
-    return { blob: out.blob, size: (out.blob.size * secs) / len, base, mid, len };
+    const out = await prueba({ start: mid, end: mid + len }, auto ? auto.rate : p.rate);
+    return { blob: out.blob, size: auto ? (auto.bps * secs) / 8 : (out.blob.size * secs) / len, base, mid, len };
   }
 
   // Prueba de unos segundos para elegir ajustes que de verdad reduzcan.
   // Nunca se baja la resolución elegida: solo se ajusta el peso
-  const test = Math.min(6, secs), from = start + (secs - test) / 2, pruebas = [];
-  for (const f of [1, 0.5, 0.3]) {
+  const test = Math.min(6, secs), from = start + (secs - test) / 2, pruebas = auto ? [auto] : [];
+  for (const f of auto ? [] : [1, 0.5, 0.3]) {
     aviso("Prueba rápida en " + height + "p, unos segundos…");
     const out = await prueba({ start: from, end: from + test }, p.rate * f);
     pruebas.push({ ...out, rate: p.rate * f, bps: (out.blob.size * 8) / test });
@@ -268,7 +377,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   }
   let out = pick;
   // Un video muy corto ya quedó entero en la prueba, salvo la portada
-  if (secs > test || s.cover) {
+  if (secs > test || s.cover || auto) {
     const peso = (pick.bps * secs) / 8;
     v.est = "Peso estimado: " + mb(peso) + " en " + height + "p. ";
     aviso("Comprobando el espacio libre…");

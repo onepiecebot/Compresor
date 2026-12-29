@@ -65,8 +65,10 @@ const VIDEO_MIN = 40000;
 
 // Las opciones compatibles salen en H.264: otras apps, como Telegram, las mandan sin recomprimir
 export const compatible = opt => opt.startsWith("compat");
+// La automática mide el video y reparte el bitrate por escena (ver calidad.js)
+export const automatica = opt => opt === "compatmin";
 // Parte del bitrate de imagen que usa cada opción liviana
-const PARTE = { liviano: 0.7, compatmin: 0.6 };
+const PARTE = { liviano: 0.7 };
 
 // Reparte el peso entre imagen y sonido.
 // bytes y dur: del original completo. secs: del tramo. max: peso máximo en MB (0 = sin límite)
@@ -87,7 +89,7 @@ export function plan({ bytes, dur, secs, height, fps, hevc, opt, mute, max = 0, 
     sound = opciones.find(x => libre - x >= x) ?? opciones.at(-1) ?? 96000;
   }
   const rate = Math.max(Math.min(preset, libre - sound) * (PARTE[opt] ?? 1), VIDEO_MIN);
-  return { rate, sound, limit, tope };
+  return { rate, sound, limit, tope, preset };
 }
 
 // Elige entre las pruebas ya hechas, de mayor a menor calidad. bps = lo que pesó de verdad cada una.

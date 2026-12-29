@@ -12,10 +12,11 @@ Necesita un navegador con WebCodecs, por ejemplo Chrome actualizado en Android.
 | `app.js` | Pantalla y cola de videos |
 | `video.js` | Revisión y compresión, con el motor Mediabunny |
 | `calc.js` | Cálculos de bitrate, encuadre y división, sin pantalla ni archivos |
+| `calidad.js` | Cálculos de la calidad automática: dificultad de una escena y parecido con el original |
 | `store.js` | Carpeta temporal, carpeta elegida y cola guardada |
 | `sw.js` | Uso sin internet |
 | `lib/` | Mediabunny 1.25.0, licencia MPL-2.0 |
-| `tests/` | Pruebas de `calc.js` |
+| `tests/` | Pruebas de `calc.js` y `calidad.js` |
 
 No hay paso de compilación. Para publicarla, sube **todos** los archivos, incluida la carpeta `lib/`.
 
@@ -41,5 +42,15 @@ Si el celular lo permite, «Más liviano» y «Mejor calidad» salen en H.265. T
 
 1. Calcula un bitrate según la resolución, sin pasar del 64 % del original ni del peso máximo elegido.
 2. Prueba con 6 segundos del medio del video. Si no reduce lo suficiente, repite con la mitad y con el 30 % del bitrate.
-3. Las opciones livianas usan solo una parte de ese bitrate: «Más liviano» el 70 % y «Compatible más liviano» el 60 %.
+3. «Más liviano» usa solo el 70 % de ese bitrate.
 4. Nunca baja la resolución elegida. Si no entra en el peso máximo, avisa antes de comprimir.
+
+### Compatible automático
+
+Fija la calidad y deja que el peso cambie según el video, como el CRF de x264. El codificador de Android no ofrece ese modo desde el navegador, así que se imita:
+
+1. Mira hasta 40 momentos del video y mide qué tan difícil es cada uno (movimiento y detalle).
+2. Comprime 3 segundos de dos a cuatro escenas, los compara con el original (SSIM) y busca el bitrate que llega al objetivo.
+3. Usa ese bitrate en todo el video, sin pasar del 64 % del original ni del peso máximo.
+
+Se probó repartir el bitrate por escena: con el mismo peso mejoraba muy poco y obligaba a reconfigurar el codificador en plena compresión. También x264 en WebAssembly: unos 4 cuadros por segundo en 1080p.
