@@ -360,7 +360,7 @@ const TARJETA = `<strong></strong><video controls playsinline preload="metadata"
   <div class="row"><label class="nm">Cambiar nombre <input type="text" class="name"></label><span>.mp4</span></div>
   <div class="row"><label>Tamaño de salida <select class="res"><option value="0">Original</option></select></label><span class="or"></span></div>
   <div class="row"><label>Calidad <select class="opt"></select></label><button class="cmp">Comparar calidades</button></div>
-  <div class="cmpbox" hidden><video class="cv" playsinline muted loop controls></video><div class="row opts"></div><button class="todos">Usar esta calidad en todos</button></div>
+  <div class="cmpbox" hidden><video class="cv" playsinline muted loop controls></video><div class="row opts"></div><p class="eleg"></p><div class="row"><button class="este main">Usar en este video</button><button class="todos">Usar en todos</button></div></div>
   <div class="row"><label>Peso máximo (MB) <input type="number" class="max" min="1" step="any" placeholder="sin límite"></label><span class="om"></span></div>
   <div class="row"><label><input type="checkbox" class="mute"> Sin sonido</label></div>
   <details><summary>Recortar<span class="isum rsum"></span></summary>
@@ -450,9 +450,19 @@ function add(file, d) {
     remember();
   };
   q(".cmp").onclick = () => compare(v);
+  // Elegir cierra la comparación y dice qué quedó
+  const elegida = texto => {
+    const pl = q(".cv");
+    pl.pause();
+    q(".cmpbox").hidden = true;
+    q(".st").textContent = "Calidad elegida " + texto + ": " + OPT[q(".opt").value] + "." + (v.done ? "" : " Falta tocar «Comprimir cola».");
+    q(".cmp").scrollIntoView({ block: "center" });
+  };
+  q(".este").onclick = () => elegida("para este video");
   q(".todos").onclick = () => {
     $("gopt").value = q(".opt").value;
     cambiarGlob("opt", q(".opt").value);
+    elegida("para todos los videos");
   };
 
   q(".girar").onclick = () => {
@@ -560,6 +570,7 @@ async function compare(v) {
         remember();
       }
       box.querySelectorAll("[data-k]").forEach(b => b.classList.toggle("on", b.dataset.k === k));
+      box.querySelector(".eleg").textContent = (k === "original" ? "Estás viendo el original. " : "") + "Calidad marcada: " + OPT[v.q(".opt").value] + ".";
     };
     pl.ontimeupdate = () => {
       if (pl.currentTime >= clips[cur].off + len) pl.currentTime = clips[cur].off;
@@ -568,7 +579,7 @@ async function compare(v) {
     box.querySelectorAll("[data-k]").forEach(b => (b.onclick = () => show(b.dataset.k)));
     box.hidden = false;
     show(v.q(".opt").value);
-    st.textContent = "Toca cada opción para verla. Se usa la última que toques; «Original» es solo para comparar.";
+    st.textContent = "Toca cada opción para verla. Cuando te guste una, toca «Usar en este video» o «Usar en todos».";
   } catch (e) {
     st.textContent = motor.cancelado() ? "Cancelado." : "No se pudo comparar. " + e.message;
   }

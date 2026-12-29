@@ -52,7 +52,7 @@ export function drop(v) {
 async function grises(r) {
   const b = new Uint8Array(await (await fetch(new Archivo(r).url)).arrayBuffer()), n = r.w * r.h;
   borrarTmp(r.uri);
-  return Array.from({ length: Math.floor(b.length / n) }, (_, i) => b.subarray(i * n, (i + 1) * n));
+  return Object.assign(Array.from({ length: Math.floor(b.length / n) }, (_, i) => b.subarray(i * n, (i + 1) * n)), { ancho: r.w });
 }
 const aBase64 = blob =>
   new Promise((ok, no) => {
@@ -116,7 +116,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   // y solo se mide lo que quita el bitrate
   async function comparar(ref, x) {
     const [a, b] = [await grises(await pedir("cuadros", { uri: ref.uri })), await grises(await pedir("cuadros", { uri: x.uri }))];
-    const dbs = a.map((f, i) => parecido(f, b[i], g.W));
+    const dbs = a.map((f, i) => parecido(f, b[i], a.ancho));
     return dbs.reduce((m, n) => m + n) / dbs.length;
   }
   async function medir() {
