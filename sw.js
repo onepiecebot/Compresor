@@ -1,7 +1,7 @@
 // Guarda la app para usarla sin internet. Con conexión siempre se usa la última versión publicada.
 const C = "rc-v2";
 const MOTOR = "lib/mediabunny-1.25.0.min.js";
-const APP = ["./", "index.html", "app.js", "calc.js", "store.js", "video.js", MOTOR, "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+const APP = ["./", "index.html", "app.js", "calc.js", "calidad.js", "store.js", "video.js", MOTOR, "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e =>
   e.waitUntil(
