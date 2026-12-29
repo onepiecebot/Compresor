@@ -1,5 +1,5 @@
 // Lectura, revisión y compresión de videos con Mediabunny (WebCodecs)
-import { geo, intact, plan, elegir, tramo, compatible, automatica, mb, MB } from "./calc.js";
+import { geo, intact, plan, elegir, tramo, compatible, automatica, mb, MB, sonidoRoto } from "./calc.js";
 import { CW, CH, OBJETIVO, gris, dificultad, parecido, proximo, inicial, comun } from "./calidad.js";
 import { freshTmp, nuevoTmp, borrarTmp, fits } from "./store.js";
 
@@ -44,6 +44,20 @@ if (window.VideoDecoder) {
     return configure.call(this, soft ? { ...c, hardwareAcceleration: "prefer-software" } : c);
   };
 }
+
+let audioRoto = false; // el decodificador de audio avisó un error
+if (window.AudioDecoder)
+  window.AudioDecoder = class extends AudioDecoder {
+    constructor(i) {
+      super({
+        ...i,
+        error: e => {
+          audioRoto ||= !reclaimed(e);
+          i.error(e);
+        },
+      });
+    }
+  };
 
 const abrir = file => new M.Input({ source: new M.BlobSource(file), formats: M.ALL_FORMATS });
 const cuadrosPorSegundo = async track => (await track.computePacketStats(120)).averagePacketRate || 30;
@@ -290,27 +304,30 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
     const c = await M.Conversion.init({ input, output, video, audio: s.mute ? { discard: true } : { bitrate: p.sound }, trim, ...(s.clean && { tags: {} }) });
     if (!c.isValid || c.discardedTracks.some(d => d.track.type === "video"))
       throw Error("este navegador no puede convertir ese formato (" + c.discardedTracks.map(d => d.reason).join() + ")");
+    if (!s.mute && c.discardedTracks.some(d => d.track.type === "audio") && !c.utilizedTracks.some(t => t.type === "audio")) throw sonidoRoto();
     current = c;
+    audioRoto = false;
     if (stopped) throw Error("cancelado");
     if (full) {
       c.onProgress = progreso;
       empieza();
     }
-    await Promise.race([c.execute(), new Promise((_, no) => (cortar = no))]);
+    await Promise.race([c.execute(), new Promise((_, no) => (cortar = no))]).catch(e => {
+      if (stopped || !audioRoto) throw e;
+      c.cancel().catch(() => {});
+      throw sonidoRoto();
+    });
     current = null;
     if (stopped) throw Error("cancelado");
     if ((g.edited || cover) && !ran) throw Error("el motor de video no pudo aplicar el giro o encuadre");
-    return {
-      blob: tmp ? await tmp.handle.getFile() : new Blob([target.buffer], { type: "video/mp4" }),
-      mudo: !s.mute && c.discardedTracks.some(d => d.track.type === "audio"),
-    };
+    return { blob: tmp ? await tmp.handle.getFile() : new Blob([target.buffer], { type: "video/mp4" }) };
   }
   // Algunos celulares no aceptan bitrate constante: se repite sin él
   async function prueba(trim, bitrate) {
     try {
       return await convert(trim, bitrate, false);
     } catch (e) {
-      if (stopped || !cbr) throw e;
+      if (stopped || !cbr || e.sonido) throw e;
       cbr = false;
       return convert(trim, bitrate, false);
     }
@@ -349,7 +366,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   const auto =
     automatica(s.opt) &&
     (await medir().catch(e => {
-      if (stopped || unread(e)) throw e;
+      if (stopped || unread(e) || e.sonido) throw e;
       return null;
     }));
 
@@ -413,7 +430,6 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
     codec: hevc ? "H.265" : "H.264",
     heavy: !edited && out.blob.size >= base,
     dims: g.edited ? " (" + g.W + "×" + g.H + ")" : "",
-    mudo: out.mudo,
     size: height,
     orig: lado,
     pasado: s.max > 0 && out.blob.size > s.max * MB,

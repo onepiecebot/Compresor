@@ -121,3 +121,7 @@ export const nombreSalida = (escrito, original) =>
     .replace(/\.mp4$/i, "")
     .replace(/[\\/:*?"<>|]/g, "-")
     .replace(/^\.+/, "") || "compr-video";
+
+// Error de un video cuyo sonido no se puede convertir. La app no lo comprime sola: pregunta si va sin sonido
+export const sonidoRoto = () =>
+  Object.assign(Error("⚠️ El sonido de este video está roto o en un formato que no se puede convertir, así que no se comprimió. Si igual lo quieres, toca «Comprimir sin sonido»."), { claro: true, sonido: true });

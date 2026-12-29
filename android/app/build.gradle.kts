@@ -38,8 +38,8 @@ android {
         minSdk = 29
         // Con 35 o más, Android corta el trabajo en segundo plano a las 6 horas
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
     }
     // La clave no está en el repositorio. Sin ella, la versión «release» sale sin firmar.
     // Para actualizar sin desinstalar hay que firmar siempre con la misma

@@ -416,6 +416,7 @@ const TARJETA = `<strong></strong><video controls playsinline preload="metadata"
   <div class="row"><label>Partes de <input type="number" class="plen" min="1" value="60"></label><select class="pby" aria-label="Unidad"><option value="s">segundos</option><option value="mb">MB</option></select><button class="dividir">Dividir</button></div></details>
   <div class="row"><button class="del">Quitar</button></div>
   <progress max="1" value="0" hidden></progress><p class="st"></p>
+  <button class="callado" hidden>Comprimir sin sonido</button>
   <button class="save main" hidden>Guardar video</button>`;
 
 // d: ajustes de una cola recuperada o de una parte de otro video
@@ -533,6 +534,7 @@ function add(file, d) {
     refresh();
   };
   q(".save").onclick = () => save(v);
+  q(".callado").onclick = () => sinSonido(v);
 
   queue.push(v);
   $("list").append(el);
@@ -635,6 +637,7 @@ async function compare(v) {
     st.textContent = "Toca cada opción para verla. Cuando te guste una, toca «Usar en este video» o «Usar en todos».";
   } catch (e) {
     st.textContent = motor.cancelado() ? "Cancelado." : "No se pudo comparar. " + e.message;
+    v.q(".callado").hidden = !e.sonido;
   }
   v.q(".del").disabled = false;
   busy = false;
@@ -644,7 +647,7 @@ async function compare(v) {
 
 // ---------- Comprimir la cola ----------
 
-let t0 = 0, shown = 0, batch = [];
+let t0 = 0, shown = 0, batch = [], turnos = [];
 const clock = s => new Date(Date.now() + s * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const anotarJob = v => localStorage.setItem("job", v.file.name + ", " + v.info + ", al " + v.pct + " %");
 
@@ -681,11 +684,24 @@ function motivo(e, v, lleno) {
   return "No se pudo comprimir.";
 }
 
+// El sonido no se pudo convertir y la persona eligió comprimir igual
+function sinSonido(v) {
+  v.q(".mute").checked = true;
+  v.q(".callado").hidden = true;
+  remember();
+  // Si la cola está en marcha, va al final
+  if (!busy) return $("go").click();
+  if (turnos.includes(v)) {
+    turnos.push(v);
+    batch = [...batch.filter(x => x !== v), v];
+    v.q(".st").textContent = "Se comprime sin sonido al final de la cola.";
+  } else v.q(".st").textContent = "Marcado sin sonido. Falta tocar «Comprimir cola».";
+}
+
 async function terminar(v, r) {
   let note = "Original" + (r.recortado ? " (tramo elegido)" : "") + ": " + r.orig + "p, " + mb(r.base) + " → Salida: " + r.size + "p" + r.dims + " " + r.codec + ", " + mb(r.blob.size);
   if (r.blob.size < r.base) note += " (" + Math.round((1 - r.blob.size / r.base) * 100) + " % menos)";
   if (r.pasado) note += ". Aviso: quedó por encima del peso máximo. Elige un tamaño de salida más chico y vuelve a comprimir";
-  if (r.mudo) note += ". Aviso: no se pudo convertir el audio";
   if (r.heavy) note += ". No se redujo: conviene quedarte con el original";
   else {
     let ok = false;
@@ -711,8 +727,8 @@ $("go").onclick = async () => {
   ac ??= new AudioContext();
   ac.resume();
   hid = "";
-  let failed = false, lleno = false, ahorro = 0, listos = 0;
-  const fail = [];
+  let lleno = false, ahorro = 0, listos = 0;
+  const fail = new Map();
   // Sin carpeta, se pide antes de empezar y queda recordada
   if (!folder && window.showDirectoryPicker) await $("dir").onclick();
   if (folder && (await folder.requestPermission({ mode: "readwrite" }).catch(() => "")) !== "granted") {
@@ -738,13 +754,15 @@ $("go").onclick = async () => {
     x.removeAttribute("src");
     x.load();
   });
-  for (const v of [...queue]) {
+  turnos = [...queue];
+  for (const v of turnos) {
     if (motor.cancelado()) break;
     if (!pendiente(v) || !queue.includes(v)) continue;
     const st = v.q(".st");
     activo = v;
     v.q("progress").hidden = false;
     v.q(".del").disabled = true;
+    v.q(".callado").hidden = true;
     st.textContent = "Comprimiendo…";
     try {
       await v.ready;
@@ -762,11 +780,11 @@ $("go").onclick = async () => {
       v.blob = r.blob;
       await terminar(v, r);
       v.done = true;
+      fail.delete(v);
       listos++;
       if (!r.heavy) ahorro += r.base - r.blob.size;
     } catch (x) {
       const e = v.cause || x, u = await navigator.storage.estimate();
-      failed = true;
       if (e.at != null && e.name === "EncodingError") v.bad = true;
       motor.drop(v);
       v.blob = null;
@@ -774,7 +792,8 @@ $("go").onclick = async () => {
       const why = motivo(e, v, lleno);
       if (motor.cancelado()) st.textContent = "Cancelado.";
       else {
-        fail.push("• " + v.file.name + ": " + why.split(". ")[0].replace(/\.$/, ""));
+        fail.set(v, "• " + v.file.name + ": " + why.split(". ")[0].replace(/\.$/, ""));
+        v.q(".callado").hidden = !e.sonido;
         st.textContent =
           e.claro || e.message === "espacio" || e.message === "original"
             ? why
@@ -791,6 +810,7 @@ $("go").onclick = async () => {
     if (lleno) break;
   }
   busy = false;
+  turnos = [];
   refresh();
   queue.forEach(v => {
     if (v.url) v.q("video").src = v.url;
@@ -798,14 +818,14 @@ $("go").onclick = async () => {
   clearTimeout(idle);
   dim(false);
   soltar();
-  if (!motor.cancelado()) beep(!failed);
+  if (!motor.cancelado()) beep(!fail.size);
   const fin = lleno ? "Se frenó la cola: no se pudo escribir el archivo." : motor.cancelado() ? "Cola cancelada." : "Cola terminada a las " + clock(0) + ".";
   $("dimp").textContent = fin;
   const rotos = queue.filter(v => v.bad).length;
   $("msg").textContent =
     fin + "\n" + listos + " listos, ahorraste " + fmt(Math.max(ahorro, 0)) +
     (rotos ? "\n" + rotos + " dañados sin comprimir" : "") +
-    (fail.length ? "\n" + fail.length + " fallaron:\n" + fail.join("\n") : "");
+    (fail.size ? "\n" + fail.size + " fallaron:\n" + [...fail.values()].join("\n") : "");
   if (!motor.cancelado()) notify($("msg").textContent);
 };
 $("stop").onclick = () => {

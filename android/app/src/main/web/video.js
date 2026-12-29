@@ -1,6 +1,6 @@
 // Versión de Android de video.js: mismas funciones, pero comprime el motor de Android (Motor.kt) y no el navegador.
 // Acá queda la elección del bitrate, que usa los mismos cálculos que la web
-import { geo, plan, elegir, tramo, compatible, automatica, mb, fmt, MB } from "./calc.js";
+import { geo, plan, elegir, tramo, compatible, automatica, mb, fmt, MB, sonidoRoto } from "./calc.js";
 import { CW, CH, OBJETIVO, dificultad, parecido, proximo, inicial, comun } from "./calidad.js";
 import { borrarTmp, libre, directo } from "./store.js";
 const { pedir, Archivo } = window.nativo;
@@ -16,6 +16,7 @@ export function cancelar() {
 }
 export const unread = e => e.name === "NotReadableError" || e.name === "NotFoundError";
 export const reclaimed = () => false;
+const TRABADO = /^ERROR_CODE_(DECODER_INIT_FAILED|DECODING_FAILED|DECODING_FORMAT_UNSUPPORTED|MUXING_TIMEOUT)$/;
 const claro = texto => Object.assign(Error(texto), { claro: true });
 
 export const datos = file => pedir("datos", { uri: file.uri });
@@ -96,21 +97,44 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   const portada = s.cover ? await aJpeg(s.cover) : "";
   v.info = w + "×" + h + ", " + d.codec + ", " + fps + " fps, " + mb(v.file.size) + ", " + Math.round(dur) + " s";
 
+  // Si el decodificador del celular se traba, se prueba una vez más con el que no usa el chip de video
+  let soft = false, parte = 0;
+  async function conReintento(a, b, convertir) {
+    try {
+      return await convertir();
+    } catch (e) {
+      if (e.name === "AUDIO") throw sonidoRoto();
+      if (stopped || !TRABADO.test(e.name)) throw e;
+      if (soft) throw /DECOD/.test(e.name) ? Object.assign(new DOMException(e.message, "EncodingError"), { at: a + parte * (b - a) }) : e;
+    }
+    soft = true;
+    parte = 0;
+    aviso("El decodificador se trabó, reintentando desde el principio…");
+    await new Promise(ok => setTimeout(ok, 3000));
+    sigue();
+    empieza();
+    return conReintento(a, b, convertir);
+  }
+
   async function convert(a, b, rate, full = false) {
     sigue();
-    const r = await pedir(
+    const r = await conReintento(a, b, () => pedir(
       "convertir",
       {
-        uri, start: a, end: b, hevc, mute, g, clean: s.clean,
+        soft, uri, start: a, end: b, hevc, mute, g, clean: s.clean,
         rate: Math.round(rate), sound: p.sound,
         fps: fps > 31 && height < lado ? 30 : 0,
         portada: full ? portada : "",
         nombre: full ? v.file.name : "",
         directo: full && directo(),
       },
-      full ? progreso : undefined,
-    );
+      full ? p => ((parte = p), progreso(p)) : undefined,
+    ));
     sigue();
+    if (r.mudo) {
+      borrarTmp(r.uri);
+      throw sonidoRoto();
+    }
     return new Archivo(r);
   }
 
@@ -157,7 +181,7 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   const auto =
     automatica(s.opt) &&
     (await medir().catch(e => {
-      if (stopped || unread(e)) throw e;
+      if (stopped || unread(e) || e.sonido) throw e;
       console.warn("sin medir: " + e.message);
       return null;
     }));
@@ -204,7 +228,6 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
     codec: hevc ? "H.265" : "H.264",
     heavy: !edited && blob.size >= base,
     dims: g.edited ? " (" + g.W + "×" + g.H + ")" : "",
-    mudo: false,
     size: height,
     orig: lado,
     pasado: s.max > 0 && blob.size > s.max * MB,

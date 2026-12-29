@@ -25,6 +25,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.media3.transformer.ExportException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -204,7 +205,9 @@ class MainActivity : Activity() {
         val nombre = when {
             causas.any { it is FileNotFoundException || it is SecurityException } -> "NotFoundError"
             causas.any { it.message?.contains("ENOSPC") == true } -> "QuotaExceededError"
-            else -> (e as? androidx.media3.transformer.ExportException)?.errorCodeName ?: e.javaClass.simpleName
+            // Falla el sonido y no la imagen: la pantalla pregunta si se comprime sin sonido
+            e is ExportException && (e.codecInfo?.isVideo == false || e.errorCode == ExportException.ERROR_CODE_AUDIO_PROCESSING_FAILED) -> "AUDIO"
+            else -> (e as? ExportException)?.errorCodeName ?: e.javaClass.simpleName
         }
         responder(id, "error", JSONObject().put("name", nombre).put("message", causas.mapNotNull { it.message }.distinct().joinToString(" / ").ifEmpty { nombre }))
     }
@@ -262,7 +265,7 @@ class MainActivity : Activity() {
                         responder(id, "progreso", p)
                         if (nombre.isNotEmpty() && trabajando) avisos.notify(1, Trabajo.aviso(this, nombre, (p * 100).toInt()))
                     },
-                    { f -> responder(id, "ok", info(Uri.fromFile(f)).apply { if (final != null) put("uri", final.first.toString()) }) },
+                    { f, mudo -> responder(id, "ok", info(Uri.fromFile(f)).put("mudo", mudo).apply { if (final != null) put("uri", final.first.toString()) }) },
                     { e ->
                         final?.let { descartar(it.first) }
                         fallo(id, e)

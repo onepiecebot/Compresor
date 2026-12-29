@@ -18,6 +18,7 @@ import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.Crop
@@ -27,8 +28,11 @@ import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -116,8 +120,9 @@ class Motor(private val c: Context) {
         return if (hay) cbr else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
     }
 
-    /** Corre en el hilo principal. destino: dónde escribir, o null para un temporal. listo y error se llaman una sola vez. */
-    fun convertir(uri: Uri, a: JSONObject, destino: File?, progreso: (Double) -> Unit, listo: (File) -> Unit, error: (Throwable) -> Unit) {
+    /** Corre en el hilo principal. destino: dónde escribir, o null para un temporal. listo y error se llaman una sola vez.
+     *  listo avisa además si el video quedó sin sonido cuando tenía que llevarlo. */
+    fun convertir(uri: Uri, a: JSONObject, destino: File?, progreso: (Double) -> Unit, listo: (File, Boolean) -> Unit, error: (Throwable) -> Unit) {
         val g = a.getJSONObject("g")
         val limpio = a.getBoolean("clean")
         val salida = destino ?: nuevo("mp4")
@@ -153,10 +158,15 @@ class Motor(private val c: Context) {
             )
             .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(maxOf(a.getInt("sound"), 32000)).build())
             .build()
+        val decodificador = DefaultDecoderFactory.Builder(c)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(if (a.optBoolean("soft")) MediaCodecSelector.PREFER_SOFTWARE else MediaCodecSelector.DEFAULT)
+            .build()
         val t = Transformer.Builder(c)
             .setVideoMimeType(mime)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(codificador)
+            .setAssetLoaderFactory(DefaultAssetLoaderFactory(c, decodificador, Clock.DEFAULT, null))
             // Media3 corta si pasan 25 segundos sin escribir nada; un celular lento o caliente puede tardar más
             .setMaxDelayBetweenMuxerSamplesMs(demora)
             // Verticales girados de verdad: con la marca de rotación, Telegram los recomprime
@@ -169,7 +179,7 @@ class Motor(private val c: Context) {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(x: Composition, r: ExportResult) {
                     fin()
-                    listo(salida)
+                    listo(salida, !a.getBoolean("mute") && r.audioMimeType == null && r.channelCount <= 0)
                 }
 
                 override fun onError(x: Composition, r: ExportResult, e: ExportException) {
