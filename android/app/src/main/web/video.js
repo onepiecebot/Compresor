@@ -19,12 +19,16 @@ export const reclaimed = () => false;
 const claro = texto => Object.assign(Error(texto), { claro: true });
 
 export const datos = file => pedir("datos", { uri: file.uri });
-export async function revisar(file) {
+// Recorre el video entero del lado de Android (Revision.kt). Devuelve lo mismo que en la web:
+// "ok", "duda" (no se pudo terminar) o { t, why } si está dañado
+export async function revisar(file, seguir) {
+  const mirar = setInterval(() => seguir() || pedir("dejarRevision"), 500);
   try {
-    await pedir("datos", { uri: file.uri });
-    return "ok";
+    return await pedir("revisar", { uri: file.uri });
   } catch (e) {
     return unread(e) ? "duda" : { t: 0, why: "" };
+  } finally {
+    clearInterval(mirar);
   }
 }
 

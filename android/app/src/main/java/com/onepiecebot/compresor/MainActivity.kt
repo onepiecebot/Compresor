@@ -39,6 +39,7 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var motor: Motor
     private val fondo = Executors.newSingleThreadExecutor()
+    private val revisiones = Executors.newSingleThreadExecutor() // aparte: una revisión larga no frena lo demás
     private var eligiendo = 0 // pedido de la página que espera un selector o un permiso
     private val compartidos = mutableListOf<Uri>()
 
@@ -98,6 +99,8 @@ class MainActivity : Activity() {
         if (actual === this) actual = null
         web.destroy()
         fondo.shutdown()
+        Revision.seguir = false
+        revisiones.shutdown()
         super.onDestroy()
     }
 
@@ -212,7 +215,12 @@ class MainActivity : Activity() {
             val a = JSONObject(args)
             // Lo que toca la pantalla o el motor va en el hilo principal; el resto, en segundo plano
             if (metodo in PANTALLA) runOnUiThread { intentar(id) { pantalla(id, metodo, a) } }
-            else if (!fondo.isShutdown) fondo.execute { intentar(id) { responder(id, "ok", aparte(metodo, a)) } }
+            else if (metodo == "dejarRevision") {
+                Revision.seguir = false
+                responder(id, "ok", null)
+            } else if (metodo == "revisar") {
+                if (!revisiones.isShutdown) revisiones.execute { intentar(id) { responder(id, "ok", Revision(this@MainActivity).revisar(Uri.parse(a.getString("uri")))) } }
+            } else if (!fondo.isShutdown) fondo.execute { intentar(id) { responder(id, "ok", aparte(metodo, a)) } }
         }
     }
 

@@ -274,8 +274,8 @@ async function check(v) {
   const st = v.q(".st");
   checking = true;
   awake();
-  st.textContent = "Revisando el video…";
-  const r = await motor.revisar(v.src, () => queue.includes(v));
+  st.textContent = "Revisando que el video no esté dañado. Mientras tanto puedes elegir las opciones.";
+  const r = await motor.revisar(v.src, () => queue.includes(v)).catch(() => "duda");
   checking = false;
   if (!busy) soltar();
   v.sano = r === "ok";
@@ -291,27 +291,34 @@ function sizes(v, w, h) {
   Object.assign(v, { w, h });
   v.q(".or").textContent = "Original: " + p + "p (" + w + "×" + h + ", " + v.codec + ")";
 }
+// Lo rápido: los datos y la vista previa, para poder elegir las opciones enseguida
 async function prepare(v) {
   if (!queue.includes(v)) return;
   v.src = v.file;
   v.failed = null;
-  v.bad = false;
-  // Primero se revisa: un video dañado no se prepara
-  if (!v.skip) await check(v);
-  if (!v.bad)
-    try {
-      const d = await motor.datos(v.src);
-      Object.assign(v, { codec: d.codec, fps: d.fps, dur: d.dur });
-      sizes(v, d.w, d.h);
-    } catch (e) {
-      v.failed = e;
-      if (motor.unread(e)) v.q(".st").textContent = NOREAD + " Detalle: " + e.name + ": " + e.message;
-    }
+  try {
+    const d = await motor.datos(v.src);
+    Object.assign(v, { codec: d.codec, fps: d.fps, dur: d.dur });
+    sizes(v, d.w, d.h);
+    if (!v.skip && !v.revisado) v.q(".st").textContent = "En espera para revisarlo. Ya puedes elegir las opciones.";
+  } catch (e) {
+    v.failed = e;
+    if (motor.unread(e)) v.q(".st").textContent = NOREAD + " Detalle: " + e.name + ": " + e.message;
+  }
   if (v.url) URL.revokeObjectURL(v.url);
   v.url = URL.createObjectURL(v.src.slice(0, v.src.size, v.file.type));
   if (!busy) v.q("video").src = v.url;
   refresh();
 }
+// Lo lento: la revisión, que sigue de fondo mientras se eligen las opciones
+async function review(v) {
+  if (queue.includes(v) && !v.skip && !(v.failed && motor.unread(v.failed))) await check(v);
+  v.revisado = true;
+  refresh();
+}
+// Los datos van por una cola y las revisiones por otra: agregar varios videos no hace esperar las opciones del último.
+// chain termina cuando está todo listo
+let lectura = Promise.resolve();
 let chain = Promise.resolve();
 
 // ---------- Tarjeta de cada video ----------
@@ -529,7 +536,8 @@ function add(file, d) {
 
   queue.push(v);
   $("list").append(el);
-  v.ready = chain = chain.then(() => prepare(v)).catch(() => {});
+  const listoYa = (v.ready = lectura = lectura.then(() => prepare(v)).catch(() => {}));
+  chain = chain.then(() => listoYa).then(() => review(v)).catch(() => {});
   refresh();
   return v;
 }
@@ -537,6 +545,11 @@ function add(file, d) {
 // Cada parte entra en la cola como un video más, con su propio tramo
 function split(v) {
   if (busy) return;
+  // Las partes no se vuelven a revisar, así que hay que saber si el video entero está sano
+  if (!v.revisado) {
+    v.q(".st").textContent = "Todavía se está revisando el video. Divídelo cuando termine.";
+    return;
+  }
   const s = ajustes(v), dur = v.dur || v.q("video").duration, n = +v.q(".plen").value, porMB = v.q(".pby").value === "mb";
   const r = partes({ a: s.a, b: s.b || dur, dur, bytes: v.file.size, n, porMB });
   if (!r.tramos.length) {
@@ -710,7 +723,9 @@ $("go").onclick = async () => {
   motor.empezar();
   refresh();
   awake();
+  $("msg").textContent = "Terminando de revisar los videos…";
   await Promise.race([chain, new Promise(ok => (unwait = ok))]);
+  $("msg").textContent = "";
   awake();
   rest();
   $("dimp").textContent = "Comprimiendo…";

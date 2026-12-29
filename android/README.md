@@ -9,6 +9,7 @@ La misma pantalla de la web, dentro de una app, con el motor de video de Android
 | `app/src/main/web/video.js` y `store.js` | Reemplazan a los de la web. Tienen que exportar las mismas funciones |
 | `MainActivity.kt` | Ventana, selectores, guardado en la galería, compartir |
 | `Motor.kt` | Compresión |
+| `Revision.kt` | Búsqueda de videos dañados antes de comprimir |
 | `Trabajo.kt` | Notificación con el progreso. Si la pantalla se apaga o se sale de la app, evita que Android la frene |
 
 ## Compilar
