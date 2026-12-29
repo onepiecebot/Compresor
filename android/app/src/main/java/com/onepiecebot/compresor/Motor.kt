@@ -108,6 +108,7 @@ class Motor(private val c: Context) {
     /** Corre en el hilo principal. listo y error se llaman una sola vez. */
     fun convertir(uri: Uri, a: JSONObject, progreso: (Double) -> Unit, listo: (File) -> Unit, error: (Throwable) -> Unit) {
         val g = a.getJSONObject("g")
+        val limpio = a.getBoolean("clean")
         val salida = nuevo("mp4")
         val clip = MediaItem.ClippingConfiguration.Builder()
             .setStartPositionMs((a.getDouble("start") * 1000).toLong())
@@ -138,7 +139,11 @@ class Motor(private val c: Context) {
             .setMaxDelayBetweenMuxerSamplesMs(demora)
             // Verticales girados de verdad: con la marca de rotación, Telegram los recomprime
             .setPortraitEncodingEnabled(true)
-            .apply { if (a.getBoolean("clean")) setMuxerFactory(InAppMp4Muxer.Factory { it.clear() }) }
+            .setMuxerFactory(
+                InAppMp4Muxer.Factory { if (limpio) it.clear() }
+                    // Si no, reserva 400 KB vacíos en cada archivo: infla los videos cortos y arruina las mediciones
+                    .setAttemptStreamableOutputEnabled(false),
+            )
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(x: Composition, r: ExportResult) {
                     fin()
