@@ -10,9 +10,9 @@ let hevc = false;
 let folder = null, lock = null, installEvent;
 let busy = false, checking = false, activo = null, unwait, hid = "";
 
-const OPT = { liviano: "Más liviano", calidad: "Mejor calidad", compat: "Compatible (H.264)", compatmin: "Compatible automático (H.264)" };
+const OPT = { liviano: "Más liviano", calidad: "Mejor calidad", compat: "Compatible (H.264)", compatmin: "Compatible automático (H.264)", ...motor.propias };
 // Sin H.265 todo sale en H.264: las opciones compatibles no agregan nada
-const calidades = () => Object.keys(OPT).filter(k => !compatible(k) || hevc);
+const calidades = () => Object.keys(OPT).filter(k => !compatible(k) || hevc || k in (motor.propias ?? {}));
 const opciones = pares => pares.map(([k, t]) => `<option value="${k}">${t}</option>`).join("");
 
 // ---------- Pantalla encendida ----------
@@ -274,8 +274,8 @@ async function check(v) {
   const st = v.q(".st");
   checking = true;
   awake();
-  st.textContent = "Revisando el video…";
-  const r = await motor.revisar(v.src, () => queue.includes(v));
+  st.textContent = "Revisando que el video no esté dañado. Mientras tanto puedes elegir las opciones.";
+  const r = await motor.revisar(v.src, () => queue.includes(v)).catch(() => "duda");
   checking = false;
   if (!busy) soltar();
   v.sano = r === "ok";
@@ -291,27 +291,34 @@ function sizes(v, w, h) {
   Object.assign(v, { w, h });
   v.q(".or").textContent = "Original: " + p + "p (" + w + "×" + h + ", " + v.codec + ")";
 }
+// Lo rápido: los datos y la vista previa, para poder elegir las opciones enseguida
 async function prepare(v) {
   if (!queue.includes(v)) return;
   v.src = v.file;
   v.failed = null;
-  v.bad = false;
-  // Primero se revisa: un video dañado no se prepara
-  if (!v.skip) await check(v);
-  if (!v.bad)
-    try {
-      const d = await motor.datos(v.src);
-      Object.assign(v, { codec: d.codec, fps: d.fps, dur: d.dur });
-      sizes(v, d.w, d.h);
-    } catch (e) {
-      v.failed = e;
-      if (motor.unread(e)) v.q(".st").textContent = NOREAD + " Detalle: " + e.name + ": " + e.message;
-    }
+  try {
+    const d = await motor.datos(v.src);
+    Object.assign(v, { codec: d.codec, fps: d.fps, dur: d.dur });
+    sizes(v, d.w, d.h);
+    if (!v.skip && !v.revisado) v.q(".st").textContent = "En espera para revisarlo. Ya puedes elegir las opciones.";
+  } catch (e) {
+    v.failed = e;
+    if (motor.unread(e)) v.q(".st").textContent = NOREAD + " Detalle: " + e.name + ": " + e.message;
+  }
   if (v.url) URL.revokeObjectURL(v.url);
   v.url = URL.createObjectURL(v.src.slice(0, v.src.size, v.file.type));
   if (!busy) v.q("video").src = v.url;
   refresh();
 }
+// Lo lento: la revisión, que sigue de fondo mientras se eligen las opciones
+async function review(v) {
+  if (queue.includes(v) && !v.skip && !(v.failed && motor.unread(v.failed))) await check(v);
+  v.revisado = true;
+  refresh();
+}
+// Los datos van por una cola y las revisiones por otra: agregar varios videos no hace esperar las opciones del último.
+// chain termina cuando está todo listo
+let lectura = Promise.resolve();
 let chain = Promise.resolve();
 
 // ---------- Tarjeta de cada video ----------
@@ -409,6 +416,7 @@ const TARJETA = `<strong></strong><video controls playsinline preload="metadata"
   <div class="row"><label>Partes de <input type="number" class="plen" min="1" value="60"></label><select class="pby" aria-label="Unidad"><option value="s">segundos</option><option value="mb">MB</option></select><button class="dividir">Dividir</button></div></details>
   <div class="row"><button class="del">Quitar</button></div>
   <progress max="1" value="0" hidden></progress><p class="st"></p>
+  <button class="callado" hidden>Comprimir sin sonido</button>
   <button class="save main" hidden>Guardar video</button>`;
 
 // d: ajustes de una cola recuperada o de una parte de otro video
@@ -526,10 +534,12 @@ function add(file, d) {
     refresh();
   };
   q(".save").onclick = () => save(v);
+  q(".callado").onclick = () => sinSonido(v);
 
   queue.push(v);
   $("list").append(el);
-  v.ready = chain = chain.then(() => prepare(v)).catch(() => {});
+  const listoYa = (v.ready = lectura = lectura.then(() => prepare(v)).catch(() => {}));
+  chain = chain.then(() => listoYa).then(() => review(v)).catch(() => {});
   refresh();
   return v;
 }
@@ -537,6 +547,11 @@ function add(file, d) {
 // Cada parte entra en la cola como un video más, con su propio tramo
 function split(v) {
   if (busy) return;
+  // Las partes no se vuelven a revisar, así que hay que saber si el video entero está sano
+  if (!v.revisado) {
+    v.q(".st").textContent = "Todavía se está revisando el video. Divídelo cuando termine.";
+    return;
+  }
   const s = ajustes(v), dur = v.dur || v.q("video").duration, n = +v.q(".plen").value, porMB = v.q(".pby").value === "mb";
   const r = partes({ a: s.a, b: s.b || dur, dur, bytes: v.file.size, n, porMB });
   if (!r.tramos.length) {
@@ -622,6 +637,7 @@ async function compare(v) {
     st.textContent = "Toca cada opción para verla. Cuando te guste una, toca «Usar en este video» o «Usar en todos».";
   } catch (e) {
     st.textContent = motor.cancelado() ? "Cancelado." : "No se pudo comparar. " + e.message;
+    v.q(".callado").hidden = !e.sonido;
   }
   v.q(".del").disabled = false;
   busy = false;
@@ -631,7 +647,7 @@ async function compare(v) {
 
 // ---------- Comprimir la cola ----------
 
-let t0 = 0, shown = 0, batch = [];
+let t0 = 0, shown = 0, batch = [], turnos = [];
 const clock = s => new Date(Date.now() + s * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const anotarJob = v => localStorage.setItem("job", v.file.name + ", " + v.info + ", al " + v.pct + " %");
 
@@ -668,11 +684,24 @@ function motivo(e, v, lleno) {
   return "No se pudo comprimir.";
 }
 
+// El sonido no se pudo convertir y la persona eligió comprimir igual
+function sinSonido(v) {
+  v.q(".mute").checked = true;
+  v.q(".callado").hidden = true;
+  remember();
+  // Si la cola está en marcha, va al final
+  if (!busy) return $("go").click();
+  if (turnos.includes(v)) {
+    turnos.push(v);
+    batch = [...batch.filter(x => x !== v), v];
+    v.q(".st").textContent = "Se comprime sin sonido al final de la cola.";
+  } else v.q(".st").textContent = "Marcado sin sonido. Falta tocar «Comprimir cola».";
+}
+
 async function terminar(v, r) {
   let note = "Original" + (r.recortado ? " (tramo elegido)" : "") + ": " + r.orig + "p, " + mb(r.base) + " → Salida: " + r.size + "p" + r.dims + " " + r.codec + ", " + mb(r.blob.size);
   if (r.blob.size < r.base) note += " (" + Math.round((1 - r.blob.size / r.base) * 100) + " % menos)";
   if (r.pasado) note += ". Aviso: quedó por encima del peso máximo. Elige un tamaño de salida más chico y vuelve a comprimir";
-  if (r.mudo) note += ". Aviso: no se pudo convertir el audio";
   if (r.heavy) note += ". No se redujo: conviene quedarte con el original";
   else {
     let ok = false;
@@ -698,8 +727,8 @@ $("go").onclick = async () => {
   ac ??= new AudioContext();
   ac.resume();
   hid = "";
-  let failed = false, lleno = false, ahorro = 0, listos = 0;
-  const fail = [];
+  let lleno = false, ahorro = 0, listos = 0;
+  const fail = new Map();
   // Sin carpeta, se pide antes de empezar y queda recordada
   if (!folder && window.showDirectoryPicker) await $("dir").onclick();
   if (folder && (await folder.requestPermission({ mode: "readwrite" }).catch(() => "")) !== "granted") {
@@ -710,7 +739,9 @@ $("go").onclick = async () => {
   motor.empezar();
   refresh();
   awake();
+  $("msg").textContent = "Terminando de revisar los videos…";
   await Promise.race([chain, new Promise(ok => (unwait = ok))]);
+  $("msg").textContent = "";
   awake();
   rest();
   $("dimp").textContent = "Comprimiendo…";
@@ -723,13 +754,15 @@ $("go").onclick = async () => {
     x.removeAttribute("src");
     x.load();
   });
-  for (const v of [...queue]) {
+  turnos = [...queue];
+  for (const v of turnos) {
     if (motor.cancelado()) break;
     if (!pendiente(v) || !queue.includes(v)) continue;
     const st = v.q(".st");
     activo = v;
     v.q("progress").hidden = false;
     v.q(".del").disabled = true;
+    v.q(".callado").hidden = true;
     st.textContent = "Comprimiendo…";
     try {
       await v.ready;
@@ -747,11 +780,11 @@ $("go").onclick = async () => {
       v.blob = r.blob;
       await terminar(v, r);
       v.done = true;
+      fail.delete(v);
       listos++;
       if (!r.heavy) ahorro += r.base - r.blob.size;
     } catch (x) {
       const e = v.cause || x, u = await navigator.storage.estimate();
-      failed = true;
       if (e.at != null && e.name === "EncodingError") v.bad = true;
       motor.drop(v);
       v.blob = null;
@@ -759,7 +792,8 @@ $("go").onclick = async () => {
       const why = motivo(e, v, lleno);
       if (motor.cancelado()) st.textContent = "Cancelado.";
       else {
-        fail.push("• " + v.file.name + ": " + why.split(". ")[0].replace(/\.$/, ""));
+        fail.set(v, "• " + v.file.name + ": " + why.split(". ")[0].replace(/\.$/, ""));
+        v.q(".callado").hidden = !e.sonido;
         st.textContent =
           e.claro || e.message === "espacio" || e.message === "original"
             ? why
@@ -776,6 +810,7 @@ $("go").onclick = async () => {
     if (lleno) break;
   }
   busy = false;
+  turnos = [];
   refresh();
   queue.forEach(v => {
     if (v.url) v.q("video").src = v.url;
@@ -783,14 +818,14 @@ $("go").onclick = async () => {
   clearTimeout(idle);
   dim(false);
   soltar();
-  if (!motor.cancelado()) beep(!failed);
+  if (!motor.cancelado()) beep(!fail.size);
   const fin = lleno ? "Se frenó la cola: no se pudo escribir el archivo." : motor.cancelado() ? "Cola cancelada." : "Cola terminada a las " + clock(0) + ".";
   $("dimp").textContent = fin;
   const rotos = queue.filter(v => v.bad).length;
   $("msg").textContent =
     fin + "\n" + listos + " listos, ahorraste " + fmt(Math.max(ahorro, 0)) +
     (rotos ? "\n" + rotos + " dañados sin comprimir" : "") +
-    (fail.length ? "\n" + fail.length + " fallaron:\n" + fail.join("\n") : "");
+    (fail.size ? "\n" + fail.size + " fallaron:\n" + [...fail.values()].join("\n") : "");
   if (!motor.cancelado()) notify($("msg").textContent);
 };
 $("stop").onclick = () => {

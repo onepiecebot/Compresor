@@ -4,3 +4,4 @@ local.properties
 *.apk
 *.jks
 .kotlin/
+/app/src/main/jniLibs/x86_64/

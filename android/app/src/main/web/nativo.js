@@ -58,7 +58,7 @@
   URL.createObjectURL = x => (x instanceof Archivo ? x.url : crear(x));
 
   window.showOpenFilePicker = async () => (await pedir("elegirVideos")).map(d => new Referencia(d));
-  window.showDirectoryPicker = async () => new Carpeta(await pedir("elegirCarpeta"));
+  window.showDirectoryPicker = async () => (window.nativo.carpeta = new Carpeta(await pedir("elegirCarpeta")));
 
   // Las descargas (fotos, «Guardar video») van a la galería
   const click = HTMLAnchorElement.prototype.click;

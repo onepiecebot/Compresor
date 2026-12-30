@@ -21,13 +21,16 @@ export async function leer(k) {
   // Al guardar se pierden los métodos
   if (k === "queue") return x?.map(d => ({ ...d, handle: d.handle && new Referencia(d.handle) }));
   // Sin carpeta elegida se usa la de la galería
-  if (k === "dir") return new Carpeta(x || { uri: "", name: "Movies/Recorta y comprime" });
+  if (k === "dir") return (window.nativo.carpeta = new Carpeta(x || { uri: "", name: "Movies/Recorta y comprime" }));
   return x;
 }
 
-export const iniciarTmp = () => pedir("limpiar");
+// En la galería se puede comprimir directo en el lugar final, sin copiar después: hace falta la mitad del espacio
+let sinCopia = false;
+export const directo = () => sinCopia && window.nativo.carpeta?.uri === "";
+export const iniciarTmp = async () => (sinCopia = await pedir("limpiar"));
 export const borrarTmp = uri => pedir("borrar", { uri }).catch(() => {});
-export const fits = async bytes => (await pedir("libre")) > bytes + 50e6;
+export const libre = () => pedir("libre");
 
 export async function copiarA(folder, base, blob) {
   const r = await pedir("guardar", { uri: blob.uri, nombre: base + ".mp4", carpeta: folder.uri });

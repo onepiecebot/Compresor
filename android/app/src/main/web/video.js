@@ -1,13 +1,17 @@
 // Versión de Android de video.js: mismas funciones, pero comprime el motor de Android (Motor.kt) y no el navegador.
 // Acá queda la elección del bitrate, que usa los mismos cálculos que la web
-import { geo, plan, elegir, tramo, compatible, automatica, mb, MB } from "./calc.js";
+import { geo, plan, elegir, tramo, compatible, automatica, mb, fmt, MB, sonidoRoto } from "./calc.js";
 import { CW, CH, OBJETIVO, dificultad, parecido, proximo, inicial, comun } from "./calidad.js";
-import { borrarTmp, fits } from "./store.js";
+import { borrarTmp, libre, directo } from "./store.js";
 const { pedir, Archivo } = window.nativo;
 
 let stopped = false;
 export const cargarMotor = async () => {};
 export const hayHevc = () => pedir("hevc");
+// Opción que solo existe acá: en el navegador x264 es demasiado lento
+export const propias = (await pedir("x264")) ? { compatx264: "Máxima compresión (H.264, más lento)" } : {};
+// Calidad fija de x264: más bajo se ve mejor y pesa más. FFShare usa 23
+const CRF = 25;
 export const empezar = () => (stopped = false);
 export const cancelado = () => stopped;
 export function cancelar() {
@@ -16,15 +20,20 @@ export function cancelar() {
 }
 export const unread = e => e.name === "NotReadableError" || e.name === "NotFoundError";
 export const reclaimed = () => false;
+const TRABADO = /^ERROR_CODE_(DECODER_INIT_FAILED|DECODING_FAILED|DECODING_FORMAT_UNSUPPORTED|MUXING_TIMEOUT)$/;
 const claro = texto => Object.assign(Error(texto), { claro: true });
 
 export const datos = file => pedir("datos", { uri: file.uri });
-export async function revisar(file) {
+// Recorre el video entero del lado de Android (Revision.kt). Devuelve lo mismo que en la web:
+// "ok", "duda" (no se pudo terminar) o { t, why } si está dañado
+export async function revisar(file, seguir) {
+  const mirar = setInterval(() => seguir() || pedir("dejarRevision"), 500);
   try {
-    await pedir("datos", { uri: file.uri });
-    return "ok";
+    return await pedir("revisar", { uri: file.uri });
   } catch (e) {
     return unread(e) ? "duda" : { t: 0, why: "" };
+  } finally {
+    clearInterval(mirar);
   }
 }
 
@@ -85,27 +94,54 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
   const lado = Math.min(w, h), fps = Math.round(d.fps);
   const height = Math.min(s.res || Infinity, lado), outFps = height === lado ? fps : Math.min(fps, 30);
   const hevc = !compatible(s.opt) && (await hayHevc());
-  const mute = s.mute || !d.audio;
+  const mute = s.mute || !d.audio, x264 = s.opt in propias;
   const p = plan({ bytes: v.file.size, dur, secs, height, fps: outFps, hevc, opt: s.opt, mute, max: s.max });
   const g = geo(s, w, h, height), edited = g.edited || !!s.cover || s.mute || secs < dur - 0.5;
   const base = (v.file.size * secs) / dur;
   const portada = s.cover ? await aJpeg(s.cover) : "";
   v.info = w + "×" + h + ", " + d.codec + ", " + fps + " fps, " + mb(v.file.size) + ", " + Math.round(dur) + " s";
 
+  // Si un decodificador falla, se prueba una vez más: puede ser algo pasajero y no el video.
+  // Para la imagen, el segundo intento usa el decodificador que no depende del chip de video
+  let soft = false, sordo = false, parte = 0;
+  async function conReintento(a, b, convertir) {
+    try {
+      return await convertir();
+    } catch (e) {
+      const sonido = e.name === "AUDIO";
+      if (stopped || !(sonido || TRABADO.test(e.name))) throw e;
+      if (sonido && sordo) throw sonidoRoto();
+      if (!sonido && soft) throw /DECOD/.test(e.name) ? Object.assign(new DOMException(e.message, "EncodingError"), { at: a + parte * (b - a) }) : e;
+      if (sonido) sordo = true;
+      else soft = true;
+    }
+    parte = 0;
+    aviso("El decodificador se trabó, reintentando desde el principio…");
+    await new Promise(ok => setTimeout(ok, 3000));
+    sigue();
+    empieza();
+    return conReintento(a, b, convertir);
+  }
+
   async function convert(a, b, rate, full = false) {
     sigue();
-    const r = await pedir(
+    const r = await conReintento(a, b, () => pedir(
       "convertir",
       {
-        uri, start: a, end: b, hevc, mute, g, clean: s.clean,
-        rate: Math.round(rate), sound: p.sound,
+        soft, uri, start: a, end: b, hevc, mute, g, clean: s.clean,
+        rate: Math.round(rate), sound: p.sound, crf: x264 ? CRF : 0,
         fps: fps > 31 && height < lado ? 30 : 0,
         portada: full ? portada : "",
         nombre: full ? v.file.name : "",
+        directo: full && directo(),
       },
-      full ? progreso : undefined,
-    );
+      full ? p => ((parte = p), progreso(p)) : undefined,
+    ));
     sigue();
+    if (r.mudo) {
+      borrarTmp(r.uri);
+      throw sonidoRoto();
+    }
     return new Archivo(r);
   }
 
@@ -148,28 +184,46 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
     const rate = Math.max(Math.min(comun(rates), techo), p.preset * 0.08);
     return { rate, bps: (rate + p.sound) * real };
   }
+  // x264 mantiene la calidad y el peso sale del video: acá solo se estima, con muestras de distintas partes.
+  // Tiene un tope, para no pasar nunca del 85 % del original ni del peso máximo. Los 2 segundos de más son
+  // los que x264 puede gastar por adelantado
+  const topeX = Math.max(((p.limit * 0.97 - p.sound) * secs) / (secs + 2), p.preset * 0.08);
+  async function estimar() {
+    const n = secs > 30 ? Math.min(3 + Math.floor(secs / 300), 8) : 1, len = Math.min(3, secs);
+    let bytes = 0;
+    for (let i = 0; i < n; i++) {
+      aviso("Calculando cuánto va a pesar…");
+      const a = start + ((i + 0.5) * secs) / n - len / 2, x = await convert(a, a + len, topeX);
+      borrarTmp(x.uri);
+      bytes += x.size;
+    }
+    return { rate: topeX, bps: Math.min((bytes * 8) / (n * len), topeX + p.sound) };
+  }
   // Si no se puede medir, sale como «Compatible»
-  const auto =
+  const auto = x264 ? !muestra && (await estimar()) :
     automatica(s.opt) &&
     (await medir().catch(e => {
-      if (stopped || unread(e)) throw e;
+      if (stopped || unread(e) || e.sonido) throw e;
       console.warn("sin medir: " + e.message);
       return null;
     }));
 
   if (muestra) {
     const len = Math.min(5, secs), mid = start + (secs - len) / 2;
-    const x = await convert(mid, mid + len, auto ? auto.rate : p.rate);
+    const x = await convert(mid, mid + len, auto ? auto.rate : x264 ? topeX : p.rate);
     return { blob: x, size: auto ? (auto.bps * secs) / 8 : (x.size * secs) / len, base, mid, len };
   }
 
   const test = Math.min(6, secs), from = start + (secs - test) / 2, pruebas = auto ? [auto] : [];
-  for (const f of auto ? [] : [1, 0.5, 0.3]) {
+  for (let f = 1; !auto && pruebas.length < 4; ) {
     aviso("Prueba rápida en " + height + "p, unos segundos…");
     const x = await convert(from, from + test, p.rate * f);
     borrarTmp(x.uri);
     pruebas.push({ rate: p.rate * f, bps: (x.size * 8) / test });
-    if (pruebas.at(-1).bps < p.limit) break;
+    const { bps } = pruebas.at(-1);
+    if (bps < p.limit) break;
+    // Si el codificador se pasó de lo pedido, se le pide menos en la misma medida
+    f *= Math.max(Math.min(0.5, (p.rate + p.sound) / bps), 0.1);
   }
   const pick = elegir(pruebas, { ...p, edited });
   if (!pick) {
@@ -177,9 +231,13 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
       throw claro("No entra en " + s.max + " MB: con la calidad más baja llegaría a unos " + mb((pruebas.at(-1).bps * secs) / 8) + ". Elige un tamaño de salida más chico, recorta el video o sube el peso máximo.");
     throw claro("La prueba muestra que este celular no logra reducirlo lo suficiente. Elige un tamaño de salida más chico.");
   }
-  const peso = (pick.bps * secs) / 8, lugar = peso * 1.1 * copias;
+  const peso = (pick.bps * secs) / 8, lugar = peso * (x264 ? 1.5 : 1.1) * (directo() ? 1 : copias) + 50e6, hay = await libre();
   v.est = "Peso estimado: " + mb(peso) + " en " + height + "p. ";
-  if (!(await fits(lugar))) throw Object.assign(Error("espacio"), { name: "QuotaExceededError", lugar });
+  if (hay < lugar)
+    throw claro(
+      "⚠️ No hay espacio suficiente. El video comprimido pesaría unos " + fmt(peso) + ". Hacen falta " + fmt(lugar) + " libres y hay " + fmt(hay) +
+        ". Libera espacio y toca «Comprimir cola» para seguir. (Pedido " + Math.round((pick.rate + p.sound) / 1000) + " kbps, medido " + Math.round(pick.bps / 1000) + " kbps, " + Math.round(secs) + " s)",
+    );
   aviso("Comprimiendo. " + v.est);
   empieza();
   const blob = await convert(start, end, pick.rate, true);
@@ -192,7 +250,6 @@ export async function compress(v, s, { muestra = false, copias = 1, aviso = () =
     codec: hevc ? "H.265" : "H.264",
     heavy: !edited && blob.size >= base,
     dims: g.edited ? " (" + g.W + "×" + g.H + ")" : "",
-    mudo: false,
     size: height,
     orig: lado,
     pasado: s.max > 0 && blob.size > s.max * MB,

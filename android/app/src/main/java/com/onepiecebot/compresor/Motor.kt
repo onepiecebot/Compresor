@@ -3,6 +3,7 @@ package com.onepiecebot.compresor
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaExtractor
@@ -17,16 +18,21 @@ import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.Crop
 import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -34,12 +40,12 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.InAppMp4Muxer
-import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /** Lee y comprime videos con los codificadores del celular, a través de Media3. */
 @OptIn(UnstableApi::class)
@@ -105,36 +111,69 @@ class Motor(private val c: Context) {
         }
     }
 
-    /** Corre en el hilo principal. listo y error se llaman una sola vez. */
-    fun convertir(uri: Uri, a: JSONObject, progreso: (Double) -> Unit, listo: (File) -> Unit, error: (Throwable) -> Unit) {
+    /** Bitrate constante si el codificador lo acepta: con el variable, algunos celulares se pasan varias veces de lo pedido. */
+    private fun modo(mime: String): Int {
+        val todos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder && mime in it.supportedTypes }
+        val usados = todos.filter { it.isHardwareAccelerated }.ifEmpty { todos }
+        val cbr = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+        val hay = usados.any { it.getCapabilitiesForType(mime).encoderCapabilities.isBitrateModeSupported(cbr) }
+        return if (hay) cbr else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+    }
+
+    /** Corre en el hilo principal. destino: dónde escribir, o null para un temporal. listo y error se llaman una sola vez.
+     *  listo avisa además si el video quedó sin sonido cuando tenía que llevarlo. */
+    fun convertir(uri: Uri, a: JSONObject, destino: File?, progreso: (Double) -> Unit, listo: (File, Boolean) -> Unit, error: (Throwable) -> Unit) {
         val g = a.getJSONObject("g")
         val limpio = a.getBoolean("clean")
-        val salida = nuevo("mp4")
+        val salida = destino ?: nuevo("mp4")
+        val mime = if (a.getBoolean("hevc")) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
+        // El motor solo informa porcentajes enteros, que en un video largo tardan minutos en cambiar. Para calcular bien
+        // la hora de fin se mira por qué momento del video va
+        val inicio = AtomicLong(-1)
+        val ahora = AtomicLong(0)
+        val reloj = MatrixTransformation { t ->
+            inicio.compareAndSet(-1, t)
+            ahora.set(t - inicio.get())
+            Matrix()
+        }
+        val total = (a.getDouble("end") - a.getDouble("start")) * 1e6
         val clip = MediaItem.ClippingConfiguration.Builder()
             .setStartPositionMs((a.getDouble("start") * 1000).toLong())
             .setEndPositionMs((a.getDouble("end") * 1000).toLong())
             .build()
+        val calidad = a.optDouble("crf", 0.0).toFloat()
+        val turno = if (calidad > 0) X264.Turno() else null
         val item = EditedMediaItem.Builder(MediaItem.Builder().setUri(uri).setClippingConfiguration(clip).build())
             .setRemoveAudio(a.getBoolean("mute"))
-            .setEffects(Effects(emptyList(), efectos(a, g)))
+            .setEffects(Effects(emptyList(), listOf(reloj) + efectos(a, g) + listOfNotNull(turno?.efecto)))
             .build()
         val composicion = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
             // Los videos HDR se pasan a color normal, para que se vean bien en cualquier app
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
-        val codificador = DefaultEncoderFactory.Builder(c)
+        val delCelular = DefaultEncoderFactory.Builder(c)
+            // Ajustes que Google probó en cada chip, como los cuadros B donde ahorran peso
+            .setEnableCodecDbLite(true)
             .setRequestedVideoEncoderSettings(
                 VideoEncoderSettings.Builder()
                     .setBitrate(a.getInt("rate"))
-                    .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                    .setBitrateMode(modo(mime))
+                    // Media3 pone un cuadro completo por segundo, que ocupa mucho
+                    .setiFrameIntervalSeconds(5f)
                     .build(),
             )
             .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(maxOf(a.getInt("sound"), 32000)).build())
             .build()
+        val codificador = if (turno != null) X264.Fabrica(delCelular, turno, calidad, a.getInt("rate") / 1000) else delCelular
+        val decodificador = DefaultDecoderFactory.Builder(c)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(if (a.optBoolean("soft")) MediaCodecSelector.PREFER_SOFTWARE else MediaCodecSelector.DEFAULT)
+            .build()
         val t = Transformer.Builder(c)
-            .setVideoMimeType(if (a.getBoolean("hevc")) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
+            .setVideoMimeType(mime)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(codificador)
+            .setAssetLoaderFactory(DefaultAssetLoaderFactory(c, decodificador, Clock.DEFAULT, null))
             // Media3 corta si pasan 25 segundos sin escribir nada; un celular lento o caliente puede tardar más
             .setMaxDelayBetweenMuxerSamplesMs(demora)
             // Verticales girados de verdad: con la marca de rotación, Telegram los recomprime
@@ -147,7 +186,7 @@ class Motor(private val c: Context) {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(x: Composition, r: ExportResult) {
                     fin()
-                    listo(salida)
+                    listo(salida, !a.getBoolean("mute") && r.audioMimeType == null && r.channelCount <= 0)
                 }
 
                 override fun onError(x: Composition, r: ExportResult, e: ExportException) {
@@ -168,11 +207,10 @@ class Motor(private val c: Context) {
             fin()
             return error(e)
         }
-        val paso = ProgressHolder()
         hilo.post(object : Runnable {
             override fun run() {
                 if (actual !== t) return
-                if (t.getProgress(paso) == Transformer.PROGRESS_STATE_AVAILABLE) progreso(paso.progress / 100.0)
+                if (ahora.get() > 0) progreso(minOf(ahora.get() / total, 0.99))
                 hilo.postDelayed(this, 500)
             }
         })
@@ -261,8 +299,9 @@ class Motor(private val c: Context) {
 
     /** Dos cuadros enteros de una muestra. */
     fun cuadros(uri: Uri) = leer(uri) { r ->
-        val n = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)!!.toInt()
-        val l = listOf(n / 2, n * 9 / 10).map { checkNotNull(r.getFrameAtIndex(it)) { "sin cuadro" } }
+        // Por hora y no por número: con cuadros B, el número sigue el orden en que se guardaron
+        val us = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong() * 1000
+        val l = listOf(us / 2, us * 9 / 10).map { checkNotNull(r.getFrameAtTime(it, MediaMetadataRetriever.OPTION_CLOSEST)) { "sin cuadro" } }
         guardar(l[0].width, l[0].height, l.map(::gris))
     }
 }

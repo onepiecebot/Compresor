@@ -93,9 +93,10 @@ export function plan({ bytes, dur, secs, height, fps, hevc, opt, mute, max = 0, 
 }
 
 // Elige entre las pruebas ya hechas, de mayor a menor calidad. bps = lo que pesó de verdad cada una.
-// Si se editó el video se acepta aunque no reduzca, pero nunca por encima del peso máximo
+// Si se editó el video se acepta aunque no reduzca, pero nunca por encima del peso máximo. Como ninguna reduce, va la más chica:
+// hay codificadores que se pasan varias veces del bitrate pedido
 export function elegir(pruebas, { limit, tope, edited }) {
-  return pruebas.find(p => p.bps < limit) ?? (edited ? pruebas.find(p => p.bps < tope) : undefined);
+  return pruebas.find(p => p.bps < limit) ?? (edited ? pruebas.filter(p => p.bps < tope).sort((a, b) => a.bps - b.bps)[0] : undefined);
 }
 
 // ---------- Revisión y nombres ----------
@@ -120,3 +121,7 @@ export const nombreSalida = (escrito, original) =>
     .replace(/\.mp4$/i, "")
     .replace(/[\\/:*?"<>|]/g, "-")
     .replace(/^\.+/, "") || "compr-video";
+
+// Error de un video cuyo sonido no se puede convertir. La app no lo comprime sola: pregunta si va sin sonido
+export const sonidoRoto = () =>
+  Object.assign(Error("⚠️ El sonido de este video está roto o en un formato que no se puede convertir, así que no se comprimió. Si igual lo quieres, toca «Comprimir sin sonido»."), { claro: true, sonido: true });
